@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ type Config struct {
 	RelayURL     string
 	OllamaURL    string
 	Model        string
+	Debug        bool
 }
 
 type NostrEvent struct {
@@ -43,18 +45,17 @@ type NostrMessage struct {
 }
 
 type OllamaRequest struct {
-	Model    string    `json:"model"`
-	Format   string    `json:"format"`
-	Stream   bool      `json:"stream"`
-	Messages []Message `json:"messages"`
-}
-
-type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Model  string `json:"model"`
+	Prompt string `json:"prompt"`
+	Format string `json:"format"`
+	Stream bool   `json:"stream"`
 }
 
 type OllamaResponse struct {
+	Response string `json:"response"`
+}
+
+type MatchResponse struct {
 	Match bool `json:"match"`
 }
 
@@ -72,7 +73,8 @@ func init() {
 	rootCmd.Flags().Int("max-matched", getEnvOrDefaultInt("NOF_MAX_MATCHED", 10), "Maximum number of matched messages")
 	rootCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", ""), "Nostr relay URL (required)")
 	rootCmd.Flags().String("ollama", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
-	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "phi"), "LLM model to use")
+	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "phi4-mini"), "LLM model to use")
+	rootCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
 
 	rootCmd.MarkFlagRequired("query")
 	rootCmd.MarkFlagRequired("relay")
@@ -95,6 +97,7 @@ func getEnvOrDefaultInt(key string, defaultValue int) int {
 }
 
 func runFilter(cmd *cobra.Command, args []string) {
+	debug, _ := cmd.Flags().GetBool("debug")
 	config := Config{
 		Query:        cmd.Flag("query").Value.String(),
 		MaxProcessed: getIntFlag(cmd, "max-processed"),
@@ -102,6 +105,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 		RelayURL:     cmd.Flag("relay").Value.String(),
 		OllamaURL:    cmd.Flag("ollama").Value.String(),
 		Model:        cmd.Flag("model").Value.String(),
+		Debug:        debug,
 	}
 
 	if err := filterMessages(config); err != nil {
@@ -114,42 +118,65 @@ func getIntFlag(cmd *cobra.Command, name string) int {
 	return value
 }
 
+func debugLog(config Config, format string, args ...interface{}) {
+	if config.Debug {
+		log.Printf("[DEBUG] "+format, args...)
+	}
+}
+
 func filterMessages(config Config) error {
+	debugLog(config, "Connecting to relay: %s", config.RelayURL)
 	conn, err := connectToRelay(config.RelayURL)
 	if err != nil {
 		return fmt.Errorf("failed to connect to relay: %w", err)
 	}
 	defer conn.Close()
+	debugLog(config, "Connected to relay successfully")
 
+	debugLog(config, "Subscribing to events (kind:1)")
 	if err := subscribeToEvents(conn); err != nil {
 		return fmt.Errorf("failed to subscribe: %w", err)
 	}
+	debugLog(config, "Subscription sent successfully")
 
 	processed := 0
 	matched := 0
 
+	debugLog(config, "Starting message processing loop (max_processed=%d, max_matched=%d)", config.MaxProcessed, config.MaxMatched)
 	for processed < config.MaxProcessed && matched < config.MaxMatched {
+		debugLog(config, "Reading message from relay...")
 		msg, err := readNostrMessage(conn)
 		if err != nil {
 			log.Printf("Error reading message: %v", err)
 			continue
 		}
 
+		debugLog(config, "Received message type: %s", msg.Type)
 		if msg.Event == nil || msg.Event.Kind != 1 {
+			debugLog(config, "Skipping non-text event (kind=%v)", func() interface{} {
+				if msg.Event != nil {
+					return msg.Event.Kind
+				}
+				return "nil"
+			}())
 			continue
 		}
 
 		processed++
+		debugLog(config, "Processing message %d: %.50s...", processed, msg.Event.Content)
 
+		debugLog(config, "Checking message with Ollama...")
 		isMatch, err := checkWithOllama(config, msg.Event.Content)
 		if err != nil {
 			log.Printf("Error checking with Ollama: %v", err)
 			continue
 		}
 
+		debugLog(config, "Ollama result: match=%v", isMatch)
 		if isMatch {
 			fmt.Println(msg.Event.Content)
 			matched++
+			debugLog(config, "Match found! Total matches: %d", matched)
 		}
 	}
 
@@ -219,22 +246,16 @@ func readNostrMessage(conn *websocket.Conn) (*NostrMessage, error) {
 }
 
 func checkWithOllama(config Config, content string) (bool, error) {
+	debugLog(config, "Making request to Ollama: %s (model: %s)", config.OllamaURL, config.Model)
 	client := &http.Client{Timeout: 30 * time.Second}
+
+	prompt := fmt.Sprintf("You are a content filter. Does the following message match this query? Respond with JSON containing only a boolean field named 'match'.\n\nQuery: %s\n\nMessage: %s\n\nResponse:", config.Query, content)
 
 	reqBody := OllamaRequest{
 		Model:  config.Model,
+		Prompt: prompt,
 		Format: "json",
 		Stream: false,
-		Messages: []Message{
-			{
-				Role:    "system",
-				Content: "You are a content filter. Does the user's message match the user's query message? Respond in JSON with a single boolean field named 'match'. Example: {\"match\": true}",
-			},
-			{
-				Role:    "user",
-				Content: fmt.Sprintf("Query: %s\n\nMessage: %s", config.Query, content),
-			},
-		},
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -242,18 +263,32 @@ func checkWithOllama(config Config, content string) (bool, error) {
 		return false, err
 	}
 
-	resp, err := client.Post(config.OllamaURL+"/api/chat", "application/json", bytes.NewBuffer(jsonData))
+	resp, err := client.Post(config.OllamaURL+"/api/generate", "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return false, err
 	}
 	defer resp.Body.Close()
+	debugLog(config, "Ollama API response status: %s", resp.Status)
+
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		return false, fmt.Errorf("Ollama API error %d: %s", resp.StatusCode, string(body))
+	}
 
 	var ollamaResp OllamaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
 		return false, err
 	}
 
-	return ollamaResp.Match, nil
+	debugLog(config, "Ollama raw response: %s", ollamaResp.Response)
+
+	var matchResp MatchResponse
+	if err := json.Unmarshal([]byte(ollamaResp.Response), &matchResp); err != nil {
+		debugLog(config, "Failed to parse match response: %v", err)
+		return false, err
+	}
+
+	return matchResp.Match, nil
 }
 
 func main() {
