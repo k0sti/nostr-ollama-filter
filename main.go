@@ -58,7 +58,8 @@ type OllamaResponse struct {
 }
 
 type MatchResponse struct {
-	Match bool `json:"match"`
+	Match  bool   `json:"match"`
+	Reason string `json:"reason"`
 }
 
 var rootCmd = &cobra.Command{
@@ -168,15 +169,15 @@ func filterMessages(config Config) error {
 		debugLog(config, "Processing message %d: %.50s...", processed, msg.Event.Content)
 
 		debugLog(config, "Checking message with Ollama...")
-		isMatch, err := checkWithOllama(config, msg.Event.Content)
+		isMatch, reason, err := checkWithOllama(config, msg.Event.Content)
 		if err != nil {
 			log.Printf("Error checking with Ollama: %v", err)
 			continue
 		}
 
-		debugLog(config, "Ollama result: match=%v", isMatch)
+		debugLog(config, "Ollama result: match=%v, reason=%s", isMatch, reason)
 		if isMatch {
-			printMatchedMessage(msg.Event)
+			printMatchedMessage(msg.Event, reason)
 			matched++
 			debugLog(config, "Match found! Total matches: %d", matched)
 		}
@@ -247,11 +248,11 @@ func readNostrMessage(conn *websocket.Conn) (*NostrMessage, error) {
 	return &NostrMessage{Type: msgType, Raw: raw}, nil
 }
 
-func checkWithOllama(config Config, content string) (bool, error) {
+func checkWithOllama(config Config, content string) (bool, string, error) {
 	debugLog(config, "Making request to Ollama: %s (model: %s)", config.OllamaURL, config.Model)
 	client := &http.Client{Timeout: 30 * time.Second}
 
-	prompt := fmt.Sprintf("You are a content filter. Does the following message match this query? Respond with JSON containing only a boolean field named 'match'.\n\nQuery: %s\n\nMessage: %s\n\nResponse:", config.Query, content)
+	prompt := fmt.Sprintf("You are a content filter. Does the following message match this query? Respond with JSON containing a boolean 'match' field and a 'reason' field explaining why it matches or doesn't match.\n\nQuery: %s\n\nMessage: %s\n\nExample response: {\"match\": true, \"reason\": \"Message discusses programming languages and coding practices\"}\n\nResponse (JSON only):", config.Query, content)
 
 	reqBody := OllamaRequest{
 		Model:  config.Model,
@@ -262,24 +263,24 @@ func checkWithOllama(config Config, content string) (bool, error) {
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	resp, err := client.Post(config.OllamaURL+"/api/generate", "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer resp.Body.Close()
 	debugLog(config, "Ollama API response status: %s", resp.Status)
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
-		return false, fmt.Errorf("Ollama API error %d: %s", resp.StatusCode, string(body))
+		return false, "", fmt.Errorf("Ollama API error %d: %s", resp.StatusCode, string(body))
 	}
 
 	var ollamaResp OllamaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	debugLog(config, "Ollama raw response: %s", ollamaResp.Response)
@@ -287,10 +288,10 @@ func checkWithOllama(config Config, content string) (bool, error) {
 	var matchResp MatchResponse
 	if err := json.Unmarshal([]byte(ollamaResp.Response), &matchResp); err != nil {
 		debugLog(config, "Failed to parse match response: %v", err)
-		return false, err
+		return false, "", err
 	}
 
-	return matchResp.Match, nil
+	return matchResp.Match, matchResp.Reason, nil
 }
 
 func pubkeyToNpub(pubkey string) string {
@@ -316,7 +317,7 @@ func bech32Encode(hrp string, data []byte) string {
 	return hrp + "1" + hex.EncodeToString(data)
 }
 
-func printMatchedMessage(event *NostrEvent) {
+func printMatchedMessage(event *NostrEvent, reason string) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
 	npub := pubkeyToNpub(event.PubKey)
 	
@@ -324,6 +325,7 @@ func printMatchedMessage(event *NostrEvent) {
 	fmt.Printf("Time: %s\n", timestamp)
 	fmt.Printf("Author: %s\n", npub)
 	fmt.Printf("Event ID: %s\n", event.ID)
+	fmt.Printf("Reason: %s\n", reason)
 	fmt.Printf("Content:\n%s\n", event.Content)
 	fmt.Printf("--- End ---\n\n")
 }
