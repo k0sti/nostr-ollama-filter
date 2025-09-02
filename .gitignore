@@ -1,0 +1,30 @@
+# Binaries
+nostr-ollama-filter
+nostr-ollama-filter.exe
+
+# Environment files
+.env
+
+# Claude Code files
+.claude/
+
+# Go build artifacts
+*.o
+*.a
+*.so
+
+# Test binaries
+*.test
+
+# Coverage files
+*.out
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
