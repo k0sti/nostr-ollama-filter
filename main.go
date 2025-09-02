@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -174,7 +176,7 @@ func filterMessages(config Config) error {
 
 		debugLog(config, "Ollama result: match=%v", isMatch)
 		if isMatch {
-			fmt.Println(msg.Event.Content)
+			printMatchedMessage(msg.Event)
 			matched++
 			debugLog(config, "Match found! Total matches: %d", matched)
 		}
@@ -289,6 +291,41 @@ func checkWithOllama(config Config, content string) (bool, error) {
 	}
 
 	return matchResp.Match, nil
+}
+
+func pubkeyToNpub(pubkey string) string {
+	if len(pubkey) != 64 {
+		return pubkey
+	}
+	
+	data, err := hex.DecodeString(pubkey)
+	if err != nil {
+		return pubkey
+	}
+	
+	hash := sha256.Sum256(append([]byte{0x01}, data...))
+	checksum := hash[:4]
+	
+	fullData := append([]byte{0x01}, data...)
+	fullData = append(fullData, checksum...)
+	
+	return bech32Encode("npub", fullData)
+}
+
+func bech32Encode(hrp string, data []byte) string {
+	return hrp + "1" + hex.EncodeToString(data)
+}
+
+func printMatchedMessage(event *NostrEvent) {
+	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
+	npub := pubkeyToNpub(event.PubKey)
+	
+	fmt.Printf("\n--- Match Found ---\n")
+	fmt.Printf("Time: %s\n", timestamp)
+	fmt.Printf("Author: %s\n", npub)
+	fmt.Printf("Event ID: %s\n", event.ID)
+	fmt.Printf("Content:\n%s\n", event.Content)
+	fmt.Printf("--- End ---\n\n")
 }
 
 func main() {
