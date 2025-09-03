@@ -26,8 +26,9 @@ type Config struct {
 	RelayURL     string
 	OllamaURL    string
 	Model        string
+	Mode         string
+	Threshold    int
 	Debug        bool
-	Verbose      bool
 }
 
 type NostrEvent struct {
@@ -58,9 +59,16 @@ type OllamaResponse struct {
 	Response string `json:"response"`
 }
 
-type MatchResponse struct {
+type SimpleMatchResponse struct {
 	Match  bool   `json:"match"`
-	Reason string `json:"reason"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type RelevanceResponse struct {
+	RelevanceScore int    `json:"relevance_score"`
+	Match          bool   `json:"match"`
+	PrimaryTopic   string `json:"primary_topic"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 var rootCmd = &cobra.Command{
@@ -78,8 +86,9 @@ func init() {
 	rootCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", ""), "Nostr relay URL (required)")
 	rootCmd.Flags().String("ollama", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
 	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "phi4-mini"), "LLM model to use")
+	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
+	rootCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
 	rootCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
-	rootCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Print one line for unmatched messages")
 
 	rootCmd.MarkFlagRequired("query")
 	rootCmd.MarkFlagRequired("relay")
@@ -103,7 +112,13 @@ func getEnvOrDefaultInt(key string, defaultValue int) int {
 
 func runFilter(cmd *cobra.Command, args []string) {
 	debug, _ := cmd.Flags().GetBool("debug")
-	verbose, _ := cmd.Flags().GetBool("verbose")
+	mode, _ := cmd.Flags().GetString("mode")
+	threshold, _ := cmd.Flags().GetInt("threshold")
+	
+	if mode != "simple" && mode != "relevance" {
+		log.Fatal("Invalid mode. Must be 'simple' or 'relevance'")
+	}
+	
 	config := Config{
 		Query:        cmd.Flag("query").Value.String(),
 		MaxProcessed: getIntFlag(cmd, "max-processed"),
@@ -111,8 +126,9 @@ func runFilter(cmd *cobra.Command, args []string) {
 		RelayURL:     cmd.Flag("relay").Value.String(),
 		OllamaURL:    cmd.Flag("ollama").Value.String(),
 		Model:        cmd.Flag("model").Value.String(),
+		Mode:         mode,
+		Threshold:    threshold,
 		Debug:        debug,
-		Verbose:      verbose,
 	}
 
 	if err := filterMessages(config); err != nil {
@@ -173,19 +189,19 @@ func filterMessages(config Config) error {
 		debugLog(config, "Processing message %d: %.50s...", processed, msg.Event.Content)
 
 		debugLog(config, "Checking message with Ollama...")
-		isMatch, reason, err := checkWithOllama(config, msg.Event.Content)
+		response, err := checkWithOllama(config, msg.Event.Content)
 		if err != nil {
 			log.Printf("Error checking with Ollama: %v", err)
 			continue
 		}
 
-		debugLog(config, "Ollama result: match=%v, reason=%s", isMatch, reason)
-		if isMatch {
-			printMatchedMessage(msg.Event, reason)
+		shouldDisplay := shouldDisplayMessage(config, response)
+		debugLog(config, "Ollama result: display=%v", shouldDisplay)
+		
+		if shouldDisplay {
+			printMatchedMessage(msg.Event, response)
 			matched++
 			debugLog(config, "Match found! Total matches: %d", matched)
-		} else if config.Verbose {
-			printUnmatchedMessage(msg.Event, reason)
 		}
 	}
 
@@ -254,11 +270,49 @@ func readNostrMessage(conn *websocket.Conn) (*NostrMessage, error) {
 	return &NostrMessage{Type: msgType, Raw: raw}, nil
 }
 
-func checkWithOllama(config Config, content string) (bool, string, error) {
+func buildSimplePrompt(query, content string) string {
+	return fmt.Sprintf(`You are a content filter. Determine if this message is relevant to the query.
+
+A message is RELEVANT if it:
+- Discusses topics directly related to the query
+- Contains information someone searching for the query would find useful
+- Has meaningful connection to the query intent
+
+Query: %s
+Message: %s
+
+Respond: {"match": true/false}`, query, content)
+}
+
+func buildRelevancePrompt(query, content string) string {
+	return fmt.Sprintf(`You are a content relevance scorer. Rate how well this message relates to the query.
+
+Query: %s
+Message: %s
+
+Evaluate based on:
+1. Topic relevance (primary focus)
+2. Keyword presence (secondary)
+3. Overall semantic connection
+
+Respond with JSON:
+{
+  "relevance_score": 0-100,
+  "match": true/false (true if score >= 60),
+  "primary_topic": "brief topic description"
+}`, query, content)
+}
+
+func checkWithOllama(config Config, content string) (interface{}, error) {
 	debugLog(config, "Making request to Ollama: %s (model: %s)", config.OllamaURL, config.Model)
 	client := &http.Client{Timeout: 30 * time.Second}
 
-	prompt := fmt.Sprintf("You are a content filter. Does the following message match this query? Respond with JSON containing a boolean 'match' field and a 'reason' field explaining why it matches or doesn't match.\n\nQuery: %s\n\nMessage: %s\n\nExample response: {\"match\": true, \"reason\": \"Message discusses programming languages and coding practices\"}\n\nResponse (JSON only):", config.Query, content)
+	var prompt string
+	if config.Mode == "simple" {
+		prompt = buildSimplePrompt(config.Query, content)
+	} else {
+		prompt = buildRelevancePrompt(config.Query, content)
+	}
 
 	reqBody := OllamaRequest{
 		Model:  config.Model,
@@ -269,35 +323,54 @@ func checkWithOllama(config Config, content string) (bool, string, error) {
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
-		return false, "", err
+		return nil, err
 	}
 
 	resp, err := client.Post(config.OllamaURL+"/api/generate", "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		return false, "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	debugLog(config, "Ollama API response status: %s", resp.Status)
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
-		return false, "", fmt.Errorf("Ollama API error %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("Ollama API error %d: %s", resp.StatusCode, string(body))
 	}
 
 	var ollamaResp OllamaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
-		return false, "", err
+		return nil, err
 	}
 
 	debugLog(config, "Ollama raw response: %s", ollamaResp.Response)
 
-	var matchResp MatchResponse
-	if err := json.Unmarshal([]byte(ollamaResp.Response), &matchResp); err != nil {
-		debugLog(config, "Failed to parse match response: %v", err)
-		return false, "", err
+	if config.Mode == "simple" {
+		var matchResp SimpleMatchResponse
+		if err := json.Unmarshal([]byte(ollamaResp.Response), &matchResp); err != nil {
+			debugLog(config, "Failed to parse simple response: %v", err)
+			return nil, err
+		}
+		return matchResp, nil
+	} else {
+		var relevanceResp RelevanceResponse
+		if err := json.Unmarshal([]byte(ollamaResp.Response), &relevanceResp); err != nil {
+			debugLog(config, "Failed to parse relevance response: %v", err)
+			return nil, err
+		}
+		return relevanceResp, nil
 	}
+}
 
-	return matchResp.Match, matchResp.Reason, nil
+func shouldDisplayMessage(config Config, response interface{}) bool {
+	switch r := response.(type) {
+	case SimpleMatchResponse:
+		return r.Match
+	case RelevanceResponse:
+		return r.RelevanceScore >= config.Threshold
+	default:
+		return false
+	}
 }
 
 func pubkeyToNpub(pubkey string) string {
@@ -323,14 +396,7 @@ func bech32Encode(hrp string, data []byte) string {
 	return hrp + "1" + hex.EncodeToString(data)
 }
 
-func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen]
-}
-
-func printMatchedMessage(event *NostrEvent, reason string) {
+func printMatchedMessage(event *NostrEvent, response interface{}) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
 	npub := pubkeyToNpub(event.PubKey)
 	
@@ -338,14 +404,24 @@ func printMatchedMessage(event *NostrEvent, reason string) {
 	fmt.Printf("Time: %s\n", timestamp)
 	fmt.Printf("Author: %s\n", npub)
 	fmt.Printf("Event ID: %s\n", event.ID)
-	fmt.Printf("Reason: %s\n", reason)
+	
+	switch r := response.(type) {
+	case SimpleMatchResponse:
+		if r.Reason != "" {
+			fmt.Printf("Reason: %s\n", r.Reason)
+		}
+	case RelevanceResponse:
+		fmt.Printf("Relevance Score: %d\n", r.RelevanceScore)
+		if r.PrimaryTopic != "" {
+			fmt.Printf("Primary Topic: %s\n", r.PrimaryTopic)
+		}
+		if r.Reason != "" {
+			fmt.Printf("Reason: %s\n", r.Reason)
+		}
+	}
+	
 	fmt.Printf("Content:\n%s\n", event.Content)
 	fmt.Printf("--- End ---\n\n")
-}
-
-func printUnmatchedMessage(event *NostrEvent, reason string) {
-	truncatedContent := truncateString(event.Content, 60)
-	fmt.Printf("- [%s] %s\n", truncatedContent, reason)
 }
 
 func main() {
