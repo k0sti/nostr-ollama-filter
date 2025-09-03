@@ -20,8 +20,6 @@ A command-line utility that filters Nostr protocol messages using AI-powered nat
 ### Build from Source
 
 ```bash
-git clone https://github.com/yourusername/nostr-ollama-filter.git
-cd nostr-ollama-filter
 go build -o nof main.go
 ```
 
