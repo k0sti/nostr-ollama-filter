@@ -44,6 +44,7 @@ nof [options]
 | `--max-matched`   | `NOF_MAX_MATCHED`   | 10                     | No       | Stop after finding N matches                    |
 | `--mode`          | `NOF_MODE`          | simple                 | No       | Filtering mode (simple/relevance)               |
 | `--threshold`     | `NOF_THRESHOLD`     | 60                     | No       | Min score to display (relevance mode)           |
+| `--verbose`       | `NOF_VERBOSE`       | false                  | No       | Output results even when there is no match      |
 | `--debug`         | `NOF_DEBUG`         | false                  | No       | Enable debug logging                            |
 
 ### 3.3 Environment Configuration
@@ -66,10 +67,11 @@ Content:
 --- End ---
 ```
 
-### 4.2 Threshold-Based Display
-- In simple mode: Display only matched messages
-- In relevance mode: Display messages with score >= threshold
-- Messages below threshold are processed but not displayed
+### 4.2 Display Modes
+- **Normal mode**: Display only matched messages (or those above threshold in relevance mode)
+- **Verbose mode** (`--verbose`): Display all processed messages with compact formatting
+  - Non-matches shown as single line with timestamp, reason/score, and truncated content
+  - Matches shown with full formatting as in 4.1
 
 ### 4.3 Final Summary
 Display on stderr after processing completes:

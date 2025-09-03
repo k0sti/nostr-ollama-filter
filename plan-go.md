@@ -49,6 +49,7 @@ type Config struct {
     Mode         string    // "simple" or "relevance"
     Threshold    int       // Relevance threshold (0-100)
     Debug        bool      // Enable debug logging
+    Verbose      bool      // Output all results including non-matches
 }
 ```
 

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -29,6 +30,7 @@ type Config struct {
 	Mode         string
 	Threshold    int
 	Debug        bool
+	Verbose      bool
 }
 
 type NostrEvent struct {
@@ -89,6 +91,7 @@ func init() {
 	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
 	rootCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
 	rootCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
+	rootCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Output results even when there is no match")
 
 	rootCmd.MarkFlagRequired("query")
 	rootCmd.MarkFlagRequired("relay")
@@ -112,6 +115,7 @@ func getEnvOrDefaultInt(key string, defaultValue int) int {
 
 func runFilter(cmd *cobra.Command, args []string) {
 	debug, _ := cmd.Flags().GetBool("debug")
+	verbose, _ := cmd.Flags().GetBool("verbose")
 	mode, _ := cmd.Flags().GetString("mode")
 	threshold, _ := cmd.Flags().GetInt("threshold")
 	
@@ -129,6 +133,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 		Mode:         mode,
 		Threshold:    threshold,
 		Debug:        debug,
+		Verbose:      verbose,
 	}
 
 	if err := filterMessages(config); err != nil {
@@ -202,6 +207,8 @@ func filterMessages(config Config) error {
 			printMatchedMessage(msg.Event, response)
 			matched++
 			debugLog(config, "Match found! Total matches: %d", matched)
+		} else if config.Verbose {
+			printNonMatchMessage(msg.Event, response)
 		}
 	}
 
@@ -422,6 +429,33 @@ func printMatchedMessage(event *NostrEvent, response interface{}) {
 	
 	fmt.Printf("Content:\n%s\n", event.Content)
 	fmt.Printf("--- End ---\n\n")
+}
+
+func printNonMatchMessage(event *NostrEvent, response interface{}) {
+	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
+	
+	// Truncate content for single-line display
+	content := event.Content
+	if len(content) > 60 {
+		content = content[:57] + "..."
+	}
+	// Replace newlines with spaces
+	content = strings.ReplaceAll(content, "\n", " ")
+	
+	switch r := response.(type) {
+	case SimpleMatchResponse:
+		reason := "no match"
+		if r.Reason != "" {
+			reason = r.Reason
+			if len(reason) > 40 {
+				reason = reason[:37] + "..."
+			}
+		}
+		fmt.Printf("[%s] <%s> %s\n", timestamp, reason, content)
+	case RelevanceResponse:
+		fmt.Printf("[%s] (score: %d) <%s> %s\n", 
+			timestamp, r.RelevanceScore, r.PrimaryTopic, content)
+	}
 }
 
 func main() {

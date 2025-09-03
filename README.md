@@ -49,6 +49,7 @@ go build -o nof main.go
 | `--max-matched` | `NOF_MAX_MATCHED` | 10 | Stop after finding N matches |
 | `--mode` | `NOF_MODE` | simple | Filtering mode (simple/relevance) |
 | `--threshold` | `NOF_THRESHOLD` | 60 | Min relevance score to display |
+| `--verbose` | `NOF_VERBOSE` | false | Output all results including non-matches |
 | `--debug` | `NOF_DEBUG` | false | Enable debug logging |
 
 ### Environment Configuration
@@ -77,13 +78,19 @@ Priority order: CLI flags > Environment variables > .env file
 
 ## Output Format
 
-Matched messages are displayed with:
+### Matched Messages
+Full display with:
 - Timestamp
 - Author (npub format)
 - Event ID
 - Reason/explanation
 - Relevance score (relevance mode only)
 - Full message content
+
+### Verbose Mode
+When `--verbose` is enabled, non-matching messages are shown in compact format:
+- Simple mode: `[HH:MM:SS] <reason> truncated_content...`
+- Relevance mode: `[HH:MM:SS] (score: XX) <topic> truncated_content...`
 
 ## Examples
 
@@ -108,6 +115,14 @@ Matched messages are displayed with:
       --relay wss://relay.damus.io \
       --debug \
       --max-processed 10
+```
+
+### Verbose output to see all processed messages
+```bash
+./nof --query "artificial intelligence" \
+      --relay wss://relay.damus.io \
+      --verbose \
+      --max-processed 50
 ```
 
 ## Troubleshooting
