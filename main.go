@@ -27,6 +27,7 @@ type Config struct {
 	OllamaURL    string
 	Model        string
 	Debug        bool
+	Verbose      bool
 }
 
 type NostrEvent struct {
@@ -78,6 +79,7 @@ func init() {
 	rootCmd.Flags().String("ollama", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
 	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "phi4-mini"), "LLM model to use")
 	rootCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
+	rootCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Print one line for unmatched messages")
 
 	rootCmd.MarkFlagRequired("query")
 	rootCmd.MarkFlagRequired("relay")
@@ -101,6 +103,7 @@ func getEnvOrDefaultInt(key string, defaultValue int) int {
 
 func runFilter(cmd *cobra.Command, args []string) {
 	debug, _ := cmd.Flags().GetBool("debug")
+	verbose, _ := cmd.Flags().GetBool("verbose")
 	config := Config{
 		Query:        cmd.Flag("query").Value.String(),
 		MaxProcessed: getIntFlag(cmd, "max-processed"),
@@ -109,6 +112,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 		OllamaURL:    cmd.Flag("ollama").Value.String(),
 		Model:        cmd.Flag("model").Value.String(),
 		Debug:        debug,
+		Verbose:      verbose,
 	}
 
 	if err := filterMessages(config); err != nil {
@@ -180,6 +184,8 @@ func filterMessages(config Config) error {
 			printMatchedMessage(msg.Event, reason)
 			matched++
 			debugLog(config, "Match found! Total matches: %d", matched)
+		} else if config.Verbose {
+			printUnmatchedMessage(msg.Event, reason)
 		}
 	}
 
@@ -317,6 +323,13 @@ func bech32Encode(hrp string, data []byte) string {
 	return hrp + "1" + hex.EncodeToString(data)
 }
 
+func truncateString(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
 func printMatchedMessage(event *NostrEvent, reason string) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
 	npub := pubkeyToNpub(event.PubKey)
@@ -328,6 +341,11 @@ func printMatchedMessage(event *NostrEvent, reason string) {
 	fmt.Printf("Reason: %s\n", reason)
 	fmt.Printf("Content:\n%s\n", event.Content)
 	fmt.Printf("--- End ---\n\n")
+}
+
+func printUnmatchedMessage(event *NostrEvent, reason string) {
+	truncatedContent := truncateString(event.Content, 60)
+	fmt.Printf("- [%s] %s\n", truncatedContent, reason)
 }
 
 func main() {
