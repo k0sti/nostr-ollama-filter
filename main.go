@@ -105,9 +105,25 @@ type RelevanceBatchResponse struct {
 }
 
 var rootCmd = &cobra.Command{
-	Use:   "nof",
+	Use:   "nof [flags]",
 	Short: "Filter Nostr messages using Ollama LLM",
-	Run:   runFilter,
+	Long: `Nostr-Ollama Filter (NOF) connects to Nostr relays and filters messages using local AI.
+
+Examples:
+  # Basic filtering for Bitcoin messages
+  nof --query "bitcoin" --relay wss://relay.damus.io
+
+  # Relevance mode with threshold
+  nof --mode relevance --threshold 70 --query "programming"
+
+  # Batch processing for efficiency
+  nof --batch --batch-size 20 --query "security"
+
+  # Debug mode to see prompts and processing
+  nof --debug prompt,processing --query "nostr protocol"
+
+Environment variables can be used instead of flags (e.g., NOF_QUERY, NOF_RELAY_URL).`,
+	Run: runFilter,
 }
 
 func init() {
@@ -120,9 +136,18 @@ func init() {
 	rootCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
 	rootCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
 	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
-	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
+	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), `Filtering mode:
+  simple    - Binary match/no-match classification
+  relevance - Score messages 0-100 with threshold filtering`)
 	rootCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
-	rootCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
+	rootCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), `Enable debug output for specific categories (comma-separated):
+  all        - Enable all debug categories
+  prompt     - Show LLM prompts sent to Ollama
+  ollama     - Show Ollama API requests and responses
+  relay      - Show Nostr relay connection and subscription details
+  processing - Show message processing progress and statistics
+  nomatch    - Show non-matching messages with scores/reasons
+Example: --debug prompt,ollama`)
 	rootCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
 	
 	// Batch mode flags
