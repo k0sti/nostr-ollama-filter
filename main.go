@@ -107,36 +107,28 @@ type RelevanceBatchResponse struct {
 var rootCmd = &cobra.Command{
 	Use:   "nof",
 	Short: "Filter Nostr messages using Ollama LLM",
-}
-
-var queryCmd = &cobra.Command{
-	Use:   "query [OPTIONS]",
-	Short: "Filter Nostr messages in real-time",
 	Run:   runFilter,
 }
 
 func init() {
 	godotenv.Load()
 
-	// Add subcommands
-	rootCmd.AddCommand(queryCmd)
-
-	// Flags for query command
-	queryCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
-	queryCmd.Flags().Int("max-processed", getEnvOrDefaultInt("NOF_MAX_PROCESSED", 1000), "Maximum number of processed messages")
-	queryCmd.Flags().Int("max-matched", getEnvOrDefaultInt("NOF_MAX_MATCHED", 10), "Maximum number of matched messages")
-	queryCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
-	queryCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
-	queryCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
-	queryCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
-	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
-	queryCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
-	queryCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
+	// Flags
+	rootCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
+	rootCmd.Flags().Int("max-processed", getEnvOrDefaultInt("NOF_MAX_PROCESSED", 1000), "Maximum number of processed messages")
+	rootCmd.Flags().Int("max-matched", getEnvOrDefaultInt("NOF_MAX_MATCHED", 10), "Maximum number of matched messages")
+	rootCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
+	rootCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
+	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
+	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
+	rootCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
+	rootCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
+	rootCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
 	
 	// Batch mode flags
-	queryCmd.Flags().Bool("batch", false, "Enable batch processing mode")
-	queryCmd.Flags().Int("batch-size", getEnvOrDefaultInt("NOF_BATCH_SIZE", 20), "Number of messages per batch (batch mode only)")
-	queryCmd.Flags().Duration("ollama-timeout", 60*time.Second, "Timeout for Ollama API calls")
+	rootCmd.Flags().Bool("batch", false, "Enable batch processing mode")
+	rootCmd.Flags().Int("batch-size", getEnvOrDefaultInt("NOF_BATCH_SIZE", 20), "Number of messages per batch (batch mode only)")
+	rootCmd.Flags().Duration("ollama-timeout", 60*time.Second, "Timeout for Ollama API calls")
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
