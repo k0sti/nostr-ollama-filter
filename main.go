@@ -102,7 +102,7 @@ func init() {
 	queryCmd.Flags().Int("max-processed", getEnvOrDefaultInt("NOF_MAX_PROCESSED", 1000), "Maximum number of processed messages")
 	queryCmd.Flags().Int("max-matched", getEnvOrDefaultInt("NOF_MAX_MATCHED", 10), "Maximum number of matched messages")
 	queryCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
-	queryCmd.Flags().String("ollama", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
+	queryCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
 	queryCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
 	queryCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
 	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
@@ -146,7 +146,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 		MaxProcessed: getIntFlag(cmd, "max-processed"),
 		MaxMatched:   getIntFlag(cmd, "max-matched"),
 		RelayURL:     cmd.Flag("relay").Value.String(),
-		OllamaURL:    cmd.Flag("ollama").Value.String(),
+		OllamaURL:    cmd.Flag("ollama-url").Value.String(),
 		Model:        cmd.Flag("model").Value.String(),
 		Mode:         mode,
 		Threshold:    threshold,
@@ -349,7 +349,8 @@ Return only this JSON:
 }
 
 func checkWithOllama(config Config, content string) (interface{}, error) {
-	debugLog(config, "ollama", "Making request to Ollama: %s (model: %s)", config.OllamaURL, config.Model)
+	ollamaEndpoint := strings.TrimRight(config.OllamaURL, "/") + "/api/generate"
+	debugLog(config, "ollama", "Making request to Ollama: %s (model: %s)", ollamaEndpoint, config.Model)
 	client := &http.Client{Timeout: 30 * time.Second}
 
 	var prompt string
@@ -375,7 +376,7 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 	
 	debugLog(config, "ollama", "Request JSON: %s", string(jsonData))
 
-	resp, err := client.Post(config.OllamaURL+"/api/generate", "application/json", bytes.NewBuffer(jsonData))
+	resp, err := client.Post(ollamaEndpoint, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
