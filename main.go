@@ -67,10 +67,10 @@ type SimpleMatchResponse struct {
 }
 
 type RelevanceResponse struct {
-	RelevanceScore int    `json:"relevance_score"`
-	Match          bool   `json:"match"`
-	PrimaryTopic   string `json:"primary_topic"`
-	Reason         string `json:"reason,omitempty"`
+	MatchPercentage int    `json:"match_percentage"`
+	Match           bool   `json:"match"`
+	PrimaryTopic    string `json:"primary_topic"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 // Batch processing structures
@@ -307,7 +307,7 @@ func filterMessages(config Config) error {
 			case SimpleMatchResponse:
 				reason = r.Reason
 			case RelevanceResponse:
-				score = r.RelevanceScore
+				score = r.MatchPercentage
 				reason = r.Reason
 			}
 			printMessage(msg.Event, processed, matched, score, reason)
@@ -320,7 +320,7 @@ func filterMessages(config Config) error {
 			case SimpleMatchResponse:
 				reason = r.Reason
 			case RelevanceResponse:
-				score = r.RelevanceScore
+				score = r.MatchPercentage
 				reason = r.Reason
 			}
 			// Use 0 for matched count since it's not a match
@@ -416,7 +416,7 @@ Filter: %s
 
 Required JSON structure:
 {
-  "relevance_score": [number 0-100],
+  "match_percentage": [number 0-100],
   "match": [true or false],
   "reason": "[one sentence]"
 }
@@ -494,7 +494,7 @@ func shouldDisplayMessage(config Config, response interface{}) bool {
 	case SimpleMatchResponse:
 		return r.Match
 	case RelevanceResponse:
-		return r.RelevanceScore >= config.Threshold
+		return r.MatchPercentage >= config.Threshold
 	default:
 		return false
 	}
@@ -549,22 +549,22 @@ func printMessageWithBatch(event *NostrEvent, processedNum int, matchedNum int, 
 		// Batch mode: include batch number and index
 		if score >= 0 {
 			// Relevance mode with score
-			header = fmt.Sprintf("B%02d/%02d #%04d/#%03d [%3d] %s %-12s event:%s",
+			header = fmt.Sprintf("-- B%02d/%02d #%04d/#%03d [%3d] %s %-12s event:%s",
 				batchNum, batchIdx, processedNum, matchedNum, score, timestamp, npub, eventID)
 		} else {
 			// Simple mode without score
-			header = fmt.Sprintf("B%02d/%02d #%04d/#%03d      %s %-12s event:%s",
+			header = fmt.Sprintf("-- B%02d/%02d #%04d/#%03d      %s %-12s event:%s",
 				batchNum, batchIdx, processedNum, matchedNum, timestamp, npub, eventID)
 		}
 	} else {
 		// Single message mode
 		if score >= 0 {
 			// Relevance mode with score
-			header = fmt.Sprintf("#%04d/#%03d [%3d] %s %-12s event:%s",
+			header = fmt.Sprintf("-- #%04d/#%03d [%3d] %s %-12s event:%s",
 				processedNum, matchedNum, score, timestamp, npub, eventID)
 		} else {
 			// Simple mode without score
-			header = fmt.Sprintf("#%04d/#%03d      %s %-12s event:%s",
+			header = fmt.Sprintf("-- #%04d/#%03d      %s %-12s event:%s",
 				processedNum, matchedNum, timestamp, npub, eventID)
 		}
 	}
@@ -573,17 +573,17 @@ func printMessageWithBatch(event *NostrEvent, processedNum int, matchedNum int, 
 	
 	// Print reason if available
 	if reason != "" {
-		fmt.Printf("  REASON: %s\n", reason)
+		fmt.Printf("REASON: %s\n", reason)
 	}
 	
-	// Print content (indented)
+	// Print content
 	content := event.Content
 	// Replace newlines with spaces for cleaner output
 	content = strings.ReplaceAll(content, "\n", " ")
 	if len(content) > 200 {
 		content = content[:197] + "..."
 	}
-	fmt.Printf("  %s\n", content)
+	fmt.Printf("%s\n", content)
 	fmt.Println()
 }
 
@@ -736,7 +736,7 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
 		}
 	} else {
-		prompt.WriteString(fmt.Sprintf("Task: Score the relevance (0-100) of %d Nostr messages.\n", len(batch.Messages)))
+		prompt.WriteString(fmt.Sprintf("Task: Score the match percentage (0-100) of %d Nostr messages.\n", len(batch.Messages)))
 		prompt.WriteString(fmt.Sprintf("Filter: \"%s\"\n\n", config.Query))
 		
 		prompt.WriteString("Required JSON structure:\n")
