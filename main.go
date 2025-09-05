@@ -505,6 +505,10 @@ func bech32Encode(hrp string, data []byte) string {
 }
 
 func printMessage(event *NostrEvent, processedNum int, matchedNum int, score int, reason string) {
+	printMessageWithBatch(event, processedNum, matchedNum, score, reason, 0, 0)
+}
+
+func printMessageWithBatch(event *NostrEvent, processedNum int, matchedNum int, score int, reason string, batchNum int, batchIdx int) {
 	// Format timestamp
 	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
 	
@@ -521,16 +525,29 @@ func printMessage(event *NostrEvent, processedNum int, matchedNum int, score int
 	}
 	
 	// Build header line with fixed-size fields
-	// Format: #processed/#matched [score] timestamp npub eventID
 	var header string
-	if score >= 0 {
-		// Relevance mode with score
-		header = fmt.Sprintf("#%04d/#%03d [%3d] %s %-12s event:%s",
-			processedNum, matchedNum, score, timestamp, npub, eventID)
+	if batchNum > 0 {
+		// Batch mode: include batch number and index
+		if score >= 0 {
+			// Relevance mode with score
+			header = fmt.Sprintf("B%02d/%02d #%04d/#%03d [%3d] %s %-12s event:%s",
+				batchNum, batchIdx, processedNum, matchedNum, score, timestamp, npub, eventID)
+		} else {
+			// Simple mode without score
+			header = fmt.Sprintf("B%02d/%02d #%04d/#%03d      %s %-12s event:%s",
+				batchNum, batchIdx, processedNum, matchedNum, timestamp, npub, eventID)
+		}
 	} else {
-		// Simple mode without score
-		header = fmt.Sprintf("#%04d/#%03d      %s %-12s event:%s",
-			processedNum, matchedNum, timestamp, npub, eventID)
+		// Single message mode
+		if score >= 0 {
+			// Relevance mode with score
+			header = fmt.Sprintf("#%04d/#%03d [%3d] %s %-12s event:%s",
+				processedNum, matchedNum, score, timestamp, npub, eventID)
+		} else {
+			// Simple mode without score
+			header = fmt.Sprintf("#%04d/#%03d      %s %-12s event:%s",
+				processedNum, matchedNum, timestamp, npub, eventID)
+		}
 	}
 	
 	fmt.Println(header)
@@ -661,8 +678,6 @@ func runBatch(cmd *cobra.Command, args []string) {
 	totalProcessed := 0
 	totalMatched := 0
 
-	fmt.Fprintf(os.Stderr, "Starting batch processing (batch_size=%d, timeout=%v)\n", batchSize, batchTimeout)
-
 	for maxBatches == 0 || batchNumber < maxBatches {
 		batch, err := collectBatch(conn, config, batchSize, batchTimeout)
 		if err != nil {
@@ -679,9 +694,6 @@ func runBatch(cmd *cobra.Command, args []string) {
 		batchProcessedBase := totalProcessed
 		totalProcessed += len(batch.Messages)
 
-		fmt.Fprintf(os.Stderr, "\n=== Batch #%d (%d messages collected in %.1fs) ===\n",
-			batchNumber, len(batch.Messages), time.Since(batch.CollectedAt).Seconds())
-
 		matches, err := processBatch(config, batch)
 		if err != nil {
 			log.Fatalf("Error processing batch: %v", err)
@@ -694,16 +706,13 @@ func runBatch(cmd *cobra.Command, args []string) {
 		}
 		
 		totalMatched += matchCount
-
-		fmt.Fprintf(os.Stderr, "Matches found: %d/%d\n", matchCount, len(batch.Messages))
 	}
 
-	fmt.Fprintf(os.Stderr, "\n---\nStatistics:\n")
-	fmt.Fprintf(os.Stderr, "  Total batches: %d\n", batchNumber)
-	fmt.Fprintf(os.Stderr, "  Total messages: %d\n", totalProcessed)
-	fmt.Fprintf(os.Stderr, "  Total matches: %d\n", totalMatched)
+	// Print final statistics
 	if totalProcessed > 0 {
-		fmt.Fprintf(os.Stderr, "  Match rate: %.1f%%\n", float64(totalMatched)/float64(totalProcessed)*100)
+		percentage := float64(totalMatched) / float64(totalProcessed) * 100
+		fmt.Fprintf(os.Stderr, "\nBatches: %d, Messages: %d, Matches: %d (%.1f%%)\n", 
+			batchNumber, totalProcessed, totalMatched, percentage)
 	}
 }
 
@@ -862,7 +871,7 @@ func processBatch(config Config, batch *MessageBatch) ([]BatchMatchInfo, error) 
 		}
 		
 		if batchResp.Summary != "" {
-			fmt.Fprintf(os.Stderr, "Batch Summary: %s\n", batchResp.Summary)
+			debugLog(config, "processing", "Batch Summary: %s", batchResp.Summary)
 		}
 	} else {
 		var batchResp RelevanceBatchResponse
@@ -881,7 +890,7 @@ func processBatch(config Config, batch *MessageBatch) ([]BatchMatchInfo, error) 
 		}
 		
 		if batchResp.Summary != "" {
-			fmt.Fprintf(os.Stderr, "Batch Summary: %s\n", batchResp.Summary)
+			debugLog(config, "processing", "Batch Summary: %s", batchResp.Summary)
 		}
 	}
 
@@ -898,7 +907,8 @@ func displayBatchResults(batch *MessageBatch, matches []BatchMatchInfo, batchPro
 		processedNum := batchProcessedBase + match.Index + 1
 		matchedNum := totalMatchedBase + i + 1
 		
-		printMessage(event, processedNum, matchedNum, match.Score, match.Reasoning)
+		printMessageWithBatch(event, processedNum, matchedNum, match.Score, match.Reasoning, 
+			batch.BatchNumber, match.Index + 1)
 	}
 }
 
