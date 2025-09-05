@@ -115,18 +115,11 @@ var queryCmd = &cobra.Command{
 	Run:   runFilter,
 }
 
-var promptCmd = &cobra.Command{
-	Use:   "prompt [OPTIONS]",
-	Short: "Display the LLM prompt without executing",
-	Run:   runPrompt,
-}
-
 func init() {
 	godotenv.Load()
 
 	// Add subcommands
 	rootCmd.AddCommand(queryCmd)
-	rootCmd.AddCommand(promptCmd)
 
 	// Flags for query command
 	queryCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
@@ -144,11 +137,6 @@ func init() {
 	queryCmd.Flags().Bool("batch", false, "Enable batch processing mode")
 	queryCmd.Flags().Int("batch-size", getEnvOrDefaultInt("NOF_BATCH_SIZE", 20), "Number of messages per batch (batch mode only)")
 	queryCmd.Flags().Duration("ollama-timeout", 60*time.Second, "Timeout for Ollama API calls")
-
-	// Flags for prompt command
-	promptCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
-	promptCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
-	promptCmd.Flags().String("content", "", "Sample message content to use in prompt (optional)")
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
@@ -562,43 +550,6 @@ func printMessageWithBatch(event *NostrEvent, processedNum int, matchedNum int, 
 	fmt.Println()
 }
 
-func printMatchedMessage(event *NostrEvent, response interface{}, config Config) {
-	var score int = -1
-	var reason string
-
-	switch r := response.(type) {
-	case SimpleMatchResponse:
-		reason = r.Reason
-	case RelevanceResponse:
-		score = r.RelevanceScore
-		reason = r.Reason
-	}
-
-	// Note: processedNum and matchedNum would need to be passed in for full functionality
-	// For now, using placeholder values
-	printMessage(event, 0, 0, score, reason)
-}
-
-func runPrompt(cmd *cobra.Command, args []string) {
-	query, _ := cmd.Flags().GetString("query")
-	mode, _ := cmd.Flags().GetString("mode")
-	content, _ := cmd.Flags().GetString("content")
-
-	if content == "" {
-		content = "This is a sample message content for demonstration purposes."
-	}
-
-	var prompt string
-	if mode == "simple" {
-		prompt = buildSimplePrompt(query, content)
-	} else {
-		prompt = buildRelevancePrompt(query, content)
-	}
-
-	fmt.Println("=== LLM Prompt ===")
-	fmt.Println(prompt)
-	fmt.Println("=== End of Prompt ===")
-}
 
 func printNonMatchMessage(event *NostrEvent, response interface{}, config Config) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
@@ -651,10 +602,7 @@ func filterBatchMessages(config Config, batchSize int, ollamaTimeout time.Durati
 	for totalProcessed < config.MaxProcessed && totalMatched < config.MaxMatched {
 		// Calculate how many messages we can still process
 		remainingToProcess := config.MaxProcessed - totalProcessed
-		currentBatchSize := batchSize
-		if currentBatchSize > remainingToProcess {
-			currentBatchSize = remainingToProcess
-		}
+		currentBatchSize := min(batchSize, remainingToProcess)
 
 		batch, err := collectBatch(conn, config, currentBatchSize, 30*time.Second)
 		if err != nil {
