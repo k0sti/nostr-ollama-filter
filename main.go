@@ -121,19 +121,12 @@ var promptCmd = &cobra.Command{
 	Run:   runPrompt,
 }
 
-var batchCmd = &cobra.Command{
-	Use:   "batch [OPTIONS]",
-	Short: "Process Nostr messages in batches",
-	Run:   runBatch,
-}
-
 func init() {
 	godotenv.Load()
 
 	// Add subcommands
 	rootCmd.AddCommand(queryCmd)
 	rootCmd.AddCommand(promptCmd)
-	rootCmd.AddCommand(batchCmd)
 
 	// Flags for query command
 	queryCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
@@ -146,24 +139,16 @@ func init() {
 	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
 	queryCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
 	queryCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
+	
+	// Batch mode flags
+	queryCmd.Flags().Bool("batch", false, "Enable batch processing mode")
+	queryCmd.Flags().Int("batch-size", getEnvOrDefaultInt("NOF_BATCH_SIZE", 20), "Number of messages per batch (batch mode only)")
+	queryCmd.Flags().Duration("ollama-timeout", 60*time.Second, "Timeout for Ollama API calls")
 
 	// Flags for prompt command
 	promptCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
 	promptCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
 	promptCmd.Flags().String("content", "", "Sample message content to use in prompt (optional)")
-
-	// Flags for batch command
-	batchCmd.Flags().Int("batch-size", getEnvOrDefaultInt("NOF_BATCH_SIZE", 20), "Number of messages to collect before processing")
-	batchCmd.Flags().Duration("batch-timeout", 30*time.Second, "Maximum time to wait for batch to fill")
-	batchCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
-	batchCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
-	batchCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
-	batchCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
-	batchCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
-	batchCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 70), "Minimum relevance score to display (relevance mode only)")
-	batchCmd.Flags().Int("max-batches", getEnvOrDefaultInt("NOF_MAX_BATCHES", 0), "Maximum batches to process (0=unlimited)")
-	batchCmd.Flags().Bool("verbose", false, "Show all processed batches")
-	batchCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
@@ -187,6 +172,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 	debugCategories := parseDebugCategories(debugStr)
 	mode, _ := cmd.Flags().GetString("mode")
 	threshold, _ := cmd.Flags().GetInt("threshold")
+	batchMode, _ := cmd.Flags().GetBool("batch")
 
 	if mode != "simple" && mode != "relevance" {
 		log.Fatal("Invalid mode. Must be 'simple' or 'relevance'")
@@ -205,8 +191,16 @@ func runFilter(cmd *cobra.Command, args []string) {
 		Cutoff:       getIntFlag(cmd, "cutoff"),
 	}
 
-	if err := filterMessages(config); err != nil {
-		log.Fatal(err)
+	if batchMode {
+		batchSize, _ := cmd.Flags().GetInt("batch-size")
+		ollamaTimeout, _ := cmd.Flags().GetDuration("ollama-timeout")
+		if err := filterBatchMessages(config, batchSize, ollamaTimeout); err != nil {
+			log.Fatal(err)
+		}
+	} else {
+		if err := filterMessages(config); err != nil {
+			log.Fatal(err)
+		}
 	}
 }
 
@@ -637,51 +631,34 @@ func printNonMatchMessage(event *NostrEvent, response interface{}, config Config
 	}
 }
 
-func runBatch(cmd *cobra.Command, args []string) {
-	debugStr, _ := cmd.Flags().GetString("debug")
-	debugCategories := parseDebugCategories(debugStr)
-	mode, _ := cmd.Flags().GetString("mode")
-	threshold, _ := cmd.Flags().GetInt("threshold")
-	verbose, _ := cmd.Flags().GetBool("verbose")
-
-	if mode != "simple" && mode != "relevance" {
-		log.Fatal("Invalid mode. Must be 'simple' or 'relevance'")
-	}
-
-	batchSize, _ := cmd.Flags().GetInt("batch-size")
-	batchTimeout, _ := cmd.Flags().GetDuration("batch-timeout")
-	maxBatches, _ := cmd.Flags().GetInt("max-batches")
-
-	config := Config{
-		Query:        cmd.Flag("query").Value.String(),
-		RelayURL:     cmd.Flag("relay").Value.String(),
-		OllamaURL:    cmd.Flag("ollama-url").Value.String(),
-		Model:        cmd.Flag("model").Value.String(),
-		Mode:         mode,
-		Threshold:    threshold,
-		Debug:        debugCategories,
-	}
-
+func filterBatchMessages(config Config, batchSize int, ollamaTimeout time.Duration) error {
 	debugLog(config, "relay", "Connecting to relay: %s", config.RelayURL)
 	conn, err := connectToRelay(config.RelayURL)
 	if err != nil {
-		log.Fatalf("Failed to connect to relay: %v", err)
+		return fmt.Errorf("failed to connect to relay: %w", err)
 	}
 	defer conn.Close()
 
 	debugLog(config, "relay", "Subscribing to events (kind:1)")
 	if err := subscribeToEvents(conn); err != nil {
-		log.Fatalf("Failed to subscribe: %v", err)
+		return fmt.Errorf("failed to subscribe: %w", err)
 	}
 
 	batchNumber := 0
 	totalProcessed := 0
 	totalMatched := 0
 
-	for maxBatches == 0 || batchNumber < maxBatches {
-		batch, err := collectBatch(conn, config, batchSize, batchTimeout)
+	for totalProcessed < config.MaxProcessed && totalMatched < config.MaxMatched {
+		// Calculate how many messages we can still process
+		remainingToProcess := config.MaxProcessed - totalProcessed
+		currentBatchSize := batchSize
+		if currentBatchSize > remainingToProcess {
+			currentBatchSize = remainingToProcess
+		}
+
+		batch, err := collectBatch(conn, config, currentBatchSize, 30*time.Second)
 		if err != nil {
-			log.Fatalf("Error collecting batch: %v", err)
+			return fmt.Errorf("error collecting batch: %w", err)
 		}
 
 		if len(batch.Messages) == 0 {
@@ -694,18 +671,34 @@ func runBatch(cmd *cobra.Command, args []string) {
 		batchProcessedBase := totalProcessed
 		totalProcessed += len(batch.Messages)
 
-		matches, err := processBatch(config, batch)
+		matches, err := processBatchWithTimeout(config, batch, ollamaTimeout)
 		if err != nil {
-			log.Fatalf("Error processing batch: %v", err)
+			return fmt.Errorf("error processing batch: %w", err)
 		}
 
-		matchCount := len(matches)
-		
-		if matchCount > 0 || verbose {
-			displayBatchResults(batch, matches, batchProcessedBase, totalMatched)
+		// Display matches up to max-matched limit
+		for _, match := range matches {
+			if totalMatched >= config.MaxMatched {
+				break
+			}
+			
+			if match.Index >= len(batch.Messages) {
+				continue
+			}
+			
+			event := &batch.Messages[match.Index]
+			processedNum := batchProcessedBase + match.Index + 1
+			matchedNum := totalMatched + 1
+			
+			printMessageWithBatch(event, processedNum, matchedNum, match.Score, match.Reasoning, 
+				batch.BatchNumber, match.Index + 1)
+			
+			totalMatched++
 		}
-		
-		totalMatched += matchCount
+
+		if totalMatched >= config.MaxMatched {
+			break
+		}
 	}
 
 	// Print final statistics
@@ -714,6 +707,8 @@ func runBatch(cmd *cobra.Command, args []string) {
 		fmt.Fprintf(os.Stderr, "\nBatches: %d, Messages: %d, Matches: %d (%.1f%%)\n", 
 			batchNumber, totalProcessed, totalMatched, percentage)
 	}
+
+	return nil
 }
 
 func collectBatch(conn *websocket.Conn, config Config, batchSize int, timeout time.Duration) (*MessageBatch, error) {
@@ -813,14 +808,14 @@ type BatchMatchInfo struct {
 	Reasoning string
 }
 
-func processBatch(config Config, batch *MessageBatch) ([]BatchMatchInfo, error) {
+func processBatchWithTimeout(config Config, batch *MessageBatch, timeout time.Duration) ([]BatchMatchInfo, error) {
 	batch.ProcessedAt = time.Now()
 	
 	prompt := buildBatchPrompt(config, batch)
 	debugLog(config, "prompt", "Batch prompt:\n%s", prompt)
 
 	ollamaEndpoint := strings.TrimRight(config.OllamaURL, "/") + "/api/generate"
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := &http.Client{Timeout: timeout}
 
 	reqBody := OllamaRequest{
 		Model:  config.Model,
@@ -897,20 +892,6 @@ func processBatch(config Config, batch *MessageBatch) ([]BatchMatchInfo, error) 
 	return matches, nil
 }
 
-func displayBatchResults(batch *MessageBatch, matches []BatchMatchInfo, batchProcessedBase int, totalMatchedBase int) {
-	for i, match := range matches {
-		if match.Index >= len(batch.Messages) {
-			continue
-		}
-		
-		event := &batch.Messages[match.Index]
-		processedNum := batchProcessedBase + match.Index + 1
-		matchedNum := totalMatchedBase + i + 1
-		
-		printMessageWithBatch(event, processedNum, matchedNum, match.Score, match.Reasoning, 
-			batch.BatchNumber, match.Index + 1)
-	}
-}
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {

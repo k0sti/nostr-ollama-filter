@@ -6,27 +6,30 @@ Batch processing mode allows NOF to collect multiple Nostr messages and analyze 
 
 ## Command Structure
 
-### New Command: `batch`
+### Batch Mode Flag
+
+Batch processing is enabled by adding the `--batch` flag to the query command:
 
 ```bash
-nof batch [flags]
+nof query --batch [flags]
 ```
 
 ### Arguments
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--batch-size` | int | 20 | Number of messages to collect before processing |
-| `--batch-timeout` | duration | 30s | Maximum time to wait for batch to fill |
-| `--query` | string | required | Filter query for batch analysis |
+| `--batch` | bool | false | Enable batch processing mode |
+| `--batch-size` | int | 20 | Number of messages per batch |
+| `--ollama-timeout` | duration | 60s | Timeout for Ollama API calls |
+| `--query` | string | required | Filter query for analysis |
 | `--relay` | string | required | Nostr relay WebSocket URL |
 | `--ollama-url` | string | http://localhost:11434 | Ollama API endpoint |
 | `--ollama-model` | string | qwen3:0.6b | Model for analysis |
 | `--mode` | string | simple | Filter mode (simple/relevance) |
-| `--threshold` | int | 70 | Relevance threshold (0-100) |
-| `--max-batches` | int | 0 | Maximum batches to process (0=unlimited) |
-| `--verbose` | bool | false | Show all processed batches |
-| `--debug` | bool | false | Enable debug output |
+| `--threshold` | int | 60 | Relevance threshold (0-100) |
+| `--max-processed` | int | 1000 | Maximum messages to process |
+| `--max-matched` | int | 10 | Maximum matched messages to display |
+| `--debug` | string | "" | Enable debug categories |
 
 ## Architecture
 
@@ -36,20 +39,19 @@ nof batch [flags]
    - Connect to Nostr relay via WebSocket
    - Subscribe to text events (kind:1)
    - Collect messages into batch buffer
-   - Trigger processing when:
-     - Batch size reached OR
-     - Batch timeout exceeded (with at least 1 message)
+   - Process batch when buffer reaches `--batch-size`
+   - Continue until `--max-processed` or `--max-matched` reached
 
 2. **Batch Processing Phase**
    - Combine batch messages into single structured prompt
-   - Send to Ollama for analysis
+   - Send to Ollama for analysis (with `--ollama-timeout`)
    - Parse batch results
    - Display matching messages
 
 3. **Result Display**
-   - Show batch summary statistics
-   - List matched messages with details
-   - Include batch-level insights if available
+   - Show matched messages with batch info in header
+   - Display compact final statistics
+   - Stop when `--max-matched` reached
 
 ### Batch Message Structure
 
@@ -136,79 +138,50 @@ Respond with JSON:
 }
 ```
 
-## Implementation Plan
+## Implementation Details
 
-### Phase 1: Command Setup
-- Add `batch` command to Cobra CLI
-- Define batch-specific flags
-- Create batch configuration struct
-
-### Phase 2: Message Collection
-- Implement batch buffer with size/timeout triggers
-- Handle concurrent message collection
-- Add batch statistics tracking
-
-### Phase 3: Batch Processing
-- Create batch prompt templates
-- Implement JSON response parsing
-- Handle partial batch processing (timeout case)
-
-### Phase 4: Result Display
-- Format batch results output
-- Show per-batch statistics
-- Display matched messages with metadata
-
-### Phase 5: Optimization
-- Add batch result caching
-- Implement retry logic for failed batches
-- Add batch progress indicators
+### Batch Mode Behavior
+- When `--batch` flag is set, messages are collected in batches
+- Each batch of `--batch-size` messages is sent as a single LLM query
+- Processing stops when either `--max-processed` or `--max-matched` is reached
+- Batch info (B01/02) is included in message headers for tracking
+- Final statistics show total batches, messages, and matches
 
 ## Example Usage
 
 ```bash
 # Basic batch processing with default size (20)
-nof batch --query "bitcoin" --relay wss://relay.damus.io
+nof query --batch --query "bitcoin" --relay wss://relay.damus.io
 
-# Custom batch size with timeout
-nof batch --query "security" --relay wss://relay.damus.io --batch-size 50 --batch-timeout 1m
+# Custom batch size with limits
+nof query --batch --batch-size 50 --max-processed 200 --max-matched 10 \
+  --query "security" --relay wss://relay.damus.io
 
 # Relevance mode with high threshold
-nof batch --mode relevance --threshold 85 --query "programming golang" --relay wss://relay.damus.io
+nof query --batch --mode relevance --threshold 85 \
+  --query "programming golang" --relay wss://relay.damus.io
 
-# Limited number of batches with verbose output
-nof batch --query "nostr protocol" --relay wss://relay.damus.io --max-batches 5 --verbose
+# With custom Ollama timeout for large batches
+nof query --batch --batch-size 100 --ollama-timeout 2m \
+  --query "nostr protocol" --relay wss://relay.damus.io
 ```
 
 ## Expected Output Format
 
 ```
-=== Batch #1 (20 messages collected in 15.3s) ===
-Processing batch with Ollama...
-Matches found: 3/20
+B01/03 #0003/#001 [ 95] 14:30:22 npub1xyz1234 event:ab12cd34
+  REASON: Direct mention of Bitcoin with technical context
+  Just deployed a new Bitcoin Lightning node for instant payments...
 
-Match 1:
-  NPub: npub1xyz...
-  Time: 2025-01-05 14:30:22 UTC
-  Score: 95 (relevance mode only)
-  Content: "Just deployed a new Bitcoin Lightning node..."
-  Reasoning: Direct mention of Bitcoin with technical context
+B01/07 #0007/#002 [ 82] 14:31:45 npub1abc5678 event:ef56gh78
+  REASON: Contains Bitcoin abbreviation and market discussion
+  The crypto market is moving, BTC showing strength today...
 
-Match 2:
-  NPub: npub1abc...
-  Time: 2025-01-05 14:31:45 UTC
-  Score: 82 (relevance mode only)
-  Content: "The crypto market is moving, BTC showing strength..."
-  Reasoning: Contains Bitcoin abbreviation and market discussion
+B02/02 #0022/#003 [ 91] 14:35:12 npub1def9012 event:ij90kl12
+  REASON: Discussion of blockchain technology
+  Working on a new Nostr client with advanced filtering...
 
-Batch Summary: High concentration of cryptocurrency discussions in this time window
-
----
-Statistics:
-  Total batches: 5
-  Total messages: 100
-  Total matches: 12
-  Match rate: 12%
-  Avg processing time: 2.1s per batch
+Batches: 5, Messages: 100, Matches: 12 (12.0%)
 ```
 
 ## Benefits
@@ -222,7 +195,7 @@ Statistics:
 ## Considerations
 
 - Memory usage increases with batch size
-- Latency increases (wait for batch to fill)
-- Error handling for partial batch failures
+- Processing continues seamlessly with regular limits (`--max-processed`, `--max-matched`)
+- Ollama timeout configurable for large batches
 - JSON parsing robustness for LLM responses
-- Rate limiting on Nostr relay connections
+- Batch mode integrates naturally with existing query workflow
