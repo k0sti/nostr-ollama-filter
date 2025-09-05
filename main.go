@@ -242,6 +242,25 @@ func debugLog(config Config, category string, format string, args ...interface{}
 	}
 }
 
+func prettyJSON(data interface{}) string {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(data); err != nil {
+		// Fall back to regular marshaling if pretty-print fails
+		if jsonBytes, err := json.Marshal(data); err == nil {
+			return string(jsonBytes)
+		}
+		return fmt.Sprintf("%v", data)
+	}
+	// Remove trailing newline that Encode adds
+	result := buf.String()
+	if len(result) > 0 && result[len(result)-1] == '\n' {
+		result = result[:len(result)-1]
+	}
+	return result
+}
+
 func filterMessages(config Config) error {
 	debugLog(config, "relay", "Connecting to relay: %s", config.RelayURL)
 	conn, err := connectToRelay(config.RelayURL)
@@ -252,7 +271,7 @@ func filterMessages(config Config) error {
 	debugLog(config, "relay", "Connected to relay successfully")
 
 	debugLog(config, "relay", "Subscribing to events (kind:1)")
-	if err := subscribeToEvents(conn); err != nil {
+	if err := subscribeToEvents(conn, config); err != nil {
 		return fmt.Errorf("failed to subscribe: %w", err)
 	}
 	debugLog(config, "relay", "Subscription sent successfully")
@@ -263,7 +282,7 @@ func filterMessages(config Config) error {
 	debugLog(config, "processing", "Starting message processing loop (max_processed=%d, max_matched=%d)", config.MaxProcessed, config.MaxMatched)
 	for processed < config.MaxProcessed && matched < config.MaxMatched {
 		debugLog(config, "relay", "Reading message from relay...")
-		msg, err := readNostrMessage(conn)
+		msg, err := readNostrMessage(conn, config)
 		if err != nil {
 			return fmt.Errorf("error reading message from relay: %w", err)
 		}
@@ -344,7 +363,7 @@ func connectToRelay(relayURL string) (*websocket.Conn, error) {
 	return conn, err
 }
 
-func subscribeToEvents(conn *websocket.Conn) error {
+func subscribeToEvents(conn *websocket.Conn, config Config) error {
 	subscription := []interface{}{
 		"REQ",
 		"sub1",
@@ -353,15 +372,18 @@ func subscribeToEvents(conn *websocket.Conn) error {
 		},
 	}
 
+	debugLog(config, "relay", "Subscription message:\n%s", prettyJSON(subscription))
 	return conn.WriteJSON(subscription)
 }
 
-func readNostrMessage(conn *websocket.Conn) (*NostrMessage, error) {
+func readNostrMessage(conn *websocket.Conn, config Config) (*NostrMessage, error) {
 	var raw []interface{}
 	if err := conn.ReadJSON(&raw); err != nil {
 		return nil, err
 	}
 
+	debugLog(config, "relay", "Raw message received:\n%s", prettyJSON(raw))
+	
 	if len(raw) < 2 {
 		return &NostrMessage{Raw: raw}, nil
 	}
@@ -451,7 +473,7 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 		return nil, err
 	}
 	
-	debugLog(config, "ollama", "Request JSON: %s", string(jsonData))
+	debugLog(config, "ollama", "Request JSON:\n%s", prettyJSON(reqBody))
 
 	resp, err := client.Post(ollamaEndpoint, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
@@ -470,7 +492,7 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 		return nil, err
 	}
 
-	debugLog(config, "ollama", "Raw response: %s", ollamaResp.Response)
+	debugLog(config, "ollama", "Raw response:\n%s", ollamaResp.Response)
 
 	if config.Mode == "simple" {
 		var matchResp SimpleMatchResponse
@@ -598,7 +620,7 @@ func filterBatchMessages(config Config, batchSize int, ollamaTimeout time.Durati
 	defer conn.Close()
 
 	debugLog(config, "relay", "Subscribing to events (kind:1)")
-	if err := subscribeToEvents(conn); err != nil {
+	if err := subscribeToEvents(conn, config); err != nil {
 		return fmt.Errorf("failed to subscribe: %w", err)
 	}
 
@@ -679,7 +701,7 @@ func collectBatch(conn *websocket.Conn, config Config, batchSize int, timeout ti
 		errChan := make(chan error, 1)
 		
 		go func() {
-			msg, err := readNostrMessage(conn)
+			msg, err := readNostrMessage(conn, config)
 			if err != nil {
 				errChan <- err
 				return
@@ -803,7 +825,7 @@ func processBatchWithTimeout(config Config, batch *MessageBatch, timeout time.Du
 		return nil, err
 	}
 
-	debugLog(config, "ollama", "Batch response: %s", ollamaResp.Response)
+	debugLog(config, "ollama", "Batch response:\n%s", ollamaResp.Response)
 
 	var matches []BatchMatchInfo
 	
