@@ -29,7 +29,7 @@ type Config struct {
 	Model        string
 	Mode         string
 	Threshold    int
-	Debug        bool
+	Debug        map[string]bool
 	Verbose      bool
 	Cutoff       int
 }
@@ -107,7 +107,7 @@ func init() {
 	queryCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
 	queryCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
 	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
-	queryCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
+	queryCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing)")
 	queryCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Output results even when there is no match")
 	queryCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
 
@@ -134,7 +134,8 @@ func getEnvOrDefaultInt(key string, defaultValue int) int {
 }
 
 func runFilter(cmd *cobra.Command, args []string) {
-	debug, _ := cmd.Flags().GetBool("debug")
+	debugStr, _ := cmd.Flags().GetString("debug")
+	debugCategories := parseDebugCategories(debugStr)
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	mode, _ := cmd.Flags().GetString("mode")
 	threshold, _ := cmd.Flags().GetInt("threshold")
@@ -152,7 +153,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 		Model:        cmd.Flag("model").Value.String(),
 		Mode:         mode,
 		Threshold:    threshold,
-		Debug:        debug,
+		Debug:        debugCategories,
 		Verbose:      verbose,
 		Cutoff:       getIntFlag(cmd, "cutoff"),
 	}
@@ -167,42 +168,63 @@ func getIntFlag(cmd *cobra.Command, name string) int {
 	return value
 }
 
-func debugLog(config Config, format string, args ...interface{}) {
-	if config.Debug {
-		log.Printf("[DEBUG] "+format, args...)
+func parseDebugCategories(debugStr string) map[string]bool {
+	categories := make(map[string]bool)
+	if debugStr == "" {
+		return categories
+	}
+	
+	parts := strings.Split(debugStr, ",")
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "all" || part == "true" {
+			categories["prompt"] = true
+			categories["ollama"] = true
+			categories["relay"] = true
+			categories["processing"] = true
+		} else if part != "" {
+			categories[part] = true
+		}
+	}
+	return categories
+}
+
+func debugLog(config Config, category string, format string, args ...interface{}) {
+	if config.Debug[category] {
+		log.Printf("[DEBUG:%s] "+format, append([]interface{}{strings.ToUpper(category)}, args...)...)
 	}
 }
 
 func filterMessages(config Config) error {
-	debugLog(config, "Connecting to relay: %s", config.RelayURL)
+	debugLog(config, "relay", "Connecting to relay: %s", config.RelayURL)
 	conn, err := connectToRelay(config.RelayURL)
 	if err != nil {
 		return fmt.Errorf("failed to connect to relay: %w", err)
 	}
 	defer conn.Close()
-	debugLog(config, "Connected to relay successfully")
+	debugLog(config, "relay", "Connected to relay successfully")
 
-	debugLog(config, "Subscribing to events (kind:1)")
+	debugLog(config, "relay", "Subscribing to events (kind:1)")
 	if err := subscribeToEvents(conn); err != nil {
 		return fmt.Errorf("failed to subscribe: %w", err)
 	}
-	debugLog(config, "Subscription sent successfully")
+	debugLog(config, "relay", "Subscription sent successfully")
 
 	processed := 0
 	matched := 0
 
-	debugLog(config, "Starting message processing loop (max_processed=%d, max_matched=%d)", config.MaxProcessed, config.MaxMatched)
+	debugLog(config, "processing", "Starting message processing loop (max_processed=%d, max_matched=%d)", config.MaxProcessed, config.MaxMatched)
 	for processed < config.MaxProcessed && matched < config.MaxMatched {
-		debugLog(config, "Reading message from relay...")
+		debugLog(config, "relay", "Reading message from relay...")
 		msg, err := readNostrMessage(conn)
 		if err != nil {
 			log.Printf("Error reading message: %v", err)
 			continue
 		}
 
-		debugLog(config, "Received message type: %s", msg.Type)
+		debugLog(config, "relay", "Received message type: %s", msg.Type)
 		if msg.Event == nil || msg.Event.Kind != 1 {
-			debugLog(config, "Skipping non-text event (kind=%v)", func() interface{} {
+			debugLog(config, "processing", "Skipping non-text event (kind=%v)", func() interface{} {
 				if msg.Event != nil {
 					return msg.Event.Kind
 				}
@@ -216,13 +238,13 @@ func filterMessages(config Config) error {
 		// Apply cutoff to message content if configured
 		messageContent := msg.Event.Content
 		if config.Cutoff > 0 && len(messageContent) > config.Cutoff {
-			debugLog(config, "Truncating message from %d to %d characters", len(messageContent), config.Cutoff)
+			debugLog(config, "processing", "Truncating message from %d to %d characters", len(messageContent), config.Cutoff)
 			messageContent = messageContent[:config.Cutoff]
 		}
 		
-		debugLog(config, "Processing message %d: %.50s...", processed, messageContent)
+		debugLog(config, "processing", "Processing message %d: %.50s...", processed, messageContent)
 
-		debugLog(config, "Checking message with Ollama...")
+		debugLog(config, "ollama", "Checking message with Ollama...")
 		response, err := checkWithOllama(config, messageContent)
 		if err != nil {
 			log.Printf("Error checking with Ollama: %v", err)
@@ -230,12 +252,12 @@ func filterMessages(config Config) error {
 		}
 
 		shouldDisplay := shouldDisplayMessage(config, response)
-		debugLog(config, "Ollama result: display=%v", shouldDisplay)
+		debugLog(config, "ollama", "Result: display=%v", shouldDisplay)
 
 		if shouldDisplay {
 			printMatchedMessage(msg.Event, response, config)
 			matched++
-			debugLog(config, "Match found! Total matches: %d", matched)
+			debugLog(config, "processing", "Match found! Total matches: %d", matched)
 		} else if config.Verbose {
 			printNonMatchMessage(msg.Event, response, config)
 		}
@@ -330,7 +352,7 @@ Return only this JSON:
 }
 
 func checkWithOllama(config Config, content string) (interface{}, error) {
-	debugLog(config, "Making request to Ollama: %s (model: %s)", config.OllamaURL, config.Model)
+	debugLog(config, "ollama", "Making request to Ollama: %s (model: %s)", config.OllamaURL, config.Model)
 	client := &http.Client{Timeout: 30 * time.Second}
 
 	var prompt string
@@ -339,6 +361,8 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 	} else {
 		prompt = buildRelevancePrompt(config.Query, content)
 	}
+	
+	debugLog(config, "prompt", "Prompt:\n%s", prompt)
 
 	reqBody := OllamaRequest{
 		Model:  config.Model,
@@ -351,13 +375,15 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	
+	debugLog(config, "ollama", "Request JSON: %s", string(jsonData))
 
 	resp, err := client.Post(config.OllamaURL+"/api/generate", "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	debugLog(config, "Ollama API response status: %s", resp.Status)
+	debugLog(config, "ollama", "API response status: %s", resp.Status)
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
@@ -369,19 +395,19 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 		return nil, err
 	}
 
-	debugLog(config, "Ollama raw response: %s", ollamaResp.Response)
+	debugLog(config, "ollama", "Raw response: %s", ollamaResp.Response)
 
 	if config.Mode == "simple" {
 		var matchResp SimpleMatchResponse
 		if err := json.Unmarshal([]byte(ollamaResp.Response), &matchResp); err != nil {
-			debugLog(config, "Failed to parse simple response: %v", err)
+			debugLog(config, "ollama", "Failed to parse simple response: %v", err)
 			return nil, err
 		}
 		return matchResp, nil
 	} else {
 		var relevanceResp RelevanceResponse
 		if err := json.Unmarshal([]byte(ollamaResp.Response), &relevanceResp); err != nil {
-			debugLog(config, "Failed to parse relevance response: %v", err)
+			debugLog(config, "ollama", "Failed to parse relevance response: %v", err)
 			return nil, err
 		}
 		return relevanceResp, nil
