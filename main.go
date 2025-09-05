@@ -288,7 +288,18 @@ func filterMessages(config Config) error {
 			printMessage(msg.Event, processed, matched, score, reason)
 			debugLog(config, "processing", "Match found! Total matches: %d", matched)
 		} else if config.Debug["nomatch"] {
-			printNonMatchMessage(msg.Event, response, config)
+			// Show non-matches with standard header format
+			var score int = -1
+			var reason string
+			switch r := response.(type) {
+			case SimpleMatchResponse:
+				reason = r.Reason
+			case RelevanceResponse:
+				score = r.RelevanceScore
+				reason = r.Reason
+			}
+			// Use 0 for matched count since it's not a match
+			printMessage(msg.Event, processed, 0, score, reason)
 		}
 	}
 
@@ -543,36 +554,6 @@ func printMessageWithBatch(event *NostrEvent, processedNum int, matchedNum int, 
 }
 
 
-func printNonMatchMessage(event *NostrEvent, response interface{}, config Config) {
-	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
-
-	// Truncate content for single-line display
-	content := event.Content
-	displayLength := 60
-	if config.Cutoff > 0 && config.Cutoff < displayLength {
-		displayLength = config.Cutoff
-	}
-	if len(content) > displayLength {
-		content = content[:displayLength-3] + "..."
-	}
-	// Replace newlines with spaces
-	content = strings.ReplaceAll(content, "\n", " ")
-
-	switch r := response.(type) {
-	case SimpleMatchResponse:
-		reason := "no match"
-		if r.Reason != "" {
-			reason = r.Reason
-			if len(reason) > 40 {
-				reason = reason[:37] + "..."
-			}
-		}
-		fmt.Printf("[%s] <%s> %s\n", timestamp, reason, content)
-	case RelevanceResponse:
-		fmt.Printf("[%s] (score: %d) <%s> %s\n",
-			timestamp, r.RelevanceScore, r.PrimaryTopic, content)
-	}
-}
 
 func filterBatchMessages(config Config, batchSize int, ollamaTimeout time.Duration) error {
 	debugLog(config, "relay", "Connecting to relay: %s", config.RelayURL)
