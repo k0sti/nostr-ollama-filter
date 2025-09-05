@@ -31,6 +31,7 @@ type Config struct {
 	Threshold    int
 	Debug        bool
 	Verbose      bool
+	Cutoff       int
 }
 
 type NostrEvent struct {
@@ -108,6 +109,7 @@ func init() {
 	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
 	queryCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
 	queryCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Output results even when there is no match")
+	queryCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
 
 	// Flags for prompt command
 	promptCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
@@ -152,6 +154,7 @@ func runFilter(cmd *cobra.Command, args []string) {
 		Threshold:    threshold,
 		Debug:        debug,
 		Verbose:      verbose,
+		Cutoff:       getIntFlag(cmd, "cutoff"),
 	}
 
 	if err := filterMessages(config); err != nil {
@@ -209,10 +212,18 @@ func filterMessages(config Config) error {
 		}
 
 		processed++
-		debugLog(config, "Processing message %d: %.50s...", processed, msg.Event.Content)
+		
+		// Apply cutoff to message content if configured
+		messageContent := msg.Event.Content
+		if config.Cutoff > 0 && len(messageContent) > config.Cutoff {
+			debugLog(config, "Truncating message from %d to %d characters", len(messageContent), config.Cutoff)
+			messageContent = messageContent[:config.Cutoff]
+		}
+		
+		debugLog(config, "Processing message %d: %.50s...", processed, messageContent)
 
 		debugLog(config, "Checking message with Ollama...")
-		response, err := checkWithOllama(config, msg.Event.Content)
+		response, err := checkWithOllama(config, messageContent)
 		if err != nil {
 			log.Printf("Error checking with Ollama: %v", err)
 			continue
@@ -222,11 +233,11 @@ func filterMessages(config Config) error {
 		debugLog(config, "Ollama result: display=%v", shouldDisplay)
 
 		if shouldDisplay {
-			printMatchedMessage(msg.Event, response)
+			printMatchedMessage(msg.Event, response, config)
 			matched++
 			debugLog(config, "Match found! Total matches: %d", matched)
 		} else if config.Verbose {
-			printNonMatchMessage(msg.Event, response)
+			printNonMatchMessage(msg.Event, response, config)
 		}
 	}
 
@@ -411,7 +422,7 @@ func bech32Encode(hrp string, data []byte) string {
 	return hrp + "1" + hex.EncodeToString(data)
 }
 
-func printMatchedMessage(event *NostrEvent, response interface{}) {
+func printMatchedMessage(event *NostrEvent, response interface{}, config Config) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
 	npub := pubkeyToNpub(event.PubKey)
 
@@ -435,7 +446,11 @@ func printMatchedMessage(event *NostrEvent, response interface{}) {
 		}
 	}
 
-	fmt.Printf("Content:\n%s\n", event.Content)
+	content := event.Content
+	if config.Cutoff > 0 && len(content) > config.Cutoff {
+		content = content[:config.Cutoff] + "... [truncated]"
+	}
+	fmt.Printf("Content:\n%s\n", content)
 	fmt.Printf("--- End ---\n\n")
 }
 
@@ -460,13 +475,17 @@ func runPrompt(cmd *cobra.Command, args []string) {
 	fmt.Println("=== End of Prompt ===")
 }
 
-func printNonMatchMessage(event *NostrEvent, response interface{}) {
+func printNonMatchMessage(event *NostrEvent, response interface{}, config Config) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
 
 	// Truncate content for single-line display
 	content := event.Content
-	if len(content) > 60 {
-		content = content[:57] + "..."
+	displayLength := 60
+	if config.Cutoff > 0 && config.Cutoff < displayLength {
+		displayLength = config.Cutoff
+	}
+	if len(content) > displayLength {
+		content = content[:displayLength-3] + "..."
 	}
 	// Replace newlines with spaces
 	content = strings.ReplaceAll(content, "\n", " ")
