@@ -73,6 +73,37 @@ type RelevanceResponse struct {
 	Reason         string `json:"reason,omitempty"`
 }
 
+// Batch processing structures
+type MessageBatch struct {
+	Messages      []NostrEvent
+	CollectedAt   time.Time
+	ProcessedAt   time.Time
+	BatchNumber   int
+	TotalMessages int
+}
+
+type BatchMatchResult struct {
+	Index     int    `json:"index"`
+	Matches   bool   `json:"matches"`
+	Reasoning string `json:"reasoning"`
+}
+
+type BatchScoreResult struct {
+	Index     int    `json:"index"`
+	Score     int    `json:"score"`
+	Reasoning string `json:"reasoning"`
+}
+
+type SimpleBatchResponse struct {
+	Matches []BatchMatchResult `json:"matches"`
+	Summary string             `json:"summary,omitempty"`
+}
+
+type RelevanceBatchResponse struct {
+	Scores  []BatchScoreResult `json:"scores"`
+	Summary string             `json:"summary,omitempty"`
+}
+
 var rootCmd = &cobra.Command{
 	Use:   "nof",
 	Short: "Filter Nostr messages using Ollama LLM",
@@ -90,12 +121,19 @@ var promptCmd = &cobra.Command{
 	Run:   runPrompt,
 }
 
+var batchCmd = &cobra.Command{
+	Use:   "batch [OPTIONS]",
+	Short: "Process Nostr messages in batches",
+	Run:   runBatch,
+}
+
 func init() {
 	godotenv.Load()
 
 	// Add subcommands
 	rootCmd.AddCommand(queryCmd)
 	rootCmd.AddCommand(promptCmd)
+	rootCmd.AddCommand(batchCmd)
 
 	// Flags for query command
 	queryCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
@@ -113,6 +151,19 @@ func init() {
 	promptCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
 	promptCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
 	promptCmd.Flags().String("content", "", "Sample message content to use in prompt (optional)")
+
+	// Flags for batch command
+	batchCmd.Flags().Int("batch-size", getEnvOrDefaultInt("NOF_BATCH_SIZE", 20), "Number of messages to collect before processing")
+	batchCmd.Flags().Duration("batch-timeout", 30*time.Second, "Maximum time to wait for batch to fill")
+	batchCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
+	batchCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
+	batchCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
+	batchCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
+	batchCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
+	batchCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 70), "Minimum relevance score to display (relevance mode only)")
+	batchCmd.Flags().Int("max-batches", getEnvOrDefaultInt("NOF_MAX_BATCHES", 0), "Maximum batches to process (0=unlimited)")
+	batchCmd.Flags().Bool("verbose", false, "Show all processed batches")
+	batchCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
@@ -527,6 +578,281 @@ func printNonMatchMessage(event *NostrEvent, response interface{}, config Config
 	case RelevanceResponse:
 		fmt.Printf("[%s] (score: %d) <%s> %s\n",
 			timestamp, r.RelevanceScore, r.PrimaryTopic, content)
+	}
+}
+
+func runBatch(cmd *cobra.Command, args []string) {
+	debugStr, _ := cmd.Flags().GetString("debug")
+	debugCategories := parseDebugCategories(debugStr)
+	mode, _ := cmd.Flags().GetString("mode")
+	threshold, _ := cmd.Flags().GetInt("threshold")
+	verbose, _ := cmd.Flags().GetBool("verbose")
+
+	if mode != "simple" && mode != "relevance" {
+		log.Fatal("Invalid mode. Must be 'simple' or 'relevance'")
+	}
+
+	batchSize, _ := cmd.Flags().GetInt("batch-size")
+	batchTimeout, _ := cmd.Flags().GetDuration("batch-timeout")
+	maxBatches, _ := cmd.Flags().GetInt("max-batches")
+
+	config := Config{
+		Query:        cmd.Flag("query").Value.String(),
+		RelayURL:     cmd.Flag("relay").Value.String(),
+		OllamaURL:    cmd.Flag("ollama-url").Value.String(),
+		Model:        cmd.Flag("model").Value.String(),
+		Mode:         mode,
+		Threshold:    threshold,
+		Debug:        debugCategories,
+	}
+
+	debugLog(config, "relay", "Connecting to relay: %s", config.RelayURL)
+	conn, err := connectToRelay(config.RelayURL)
+	if err != nil {
+		log.Fatalf("Failed to connect to relay: %v", err)
+	}
+	defer conn.Close()
+
+	debugLog(config, "relay", "Subscribing to events (kind:1)")
+	if err := subscribeToEvents(conn); err != nil {
+		log.Fatalf("Failed to subscribe: %v", err)
+	}
+
+	batchNumber := 0
+	totalProcessed := 0
+	totalMatched := 0
+
+	fmt.Fprintf(os.Stderr, "Starting batch processing (batch_size=%d, timeout=%v)\n", batchSize, batchTimeout)
+
+	for maxBatches == 0 || batchNumber < maxBatches {
+		batch, err := collectBatch(conn, config, batchSize, batchTimeout)
+		if err != nil {
+			log.Printf("Error collecting batch: %v", err)
+			continue
+		}
+
+		if len(batch.Messages) == 0 {
+			debugLog(config, "processing", "Empty batch, continuing...")
+			continue
+		}
+
+		batchNumber++
+		batch.BatchNumber = batchNumber
+		totalProcessed += len(batch.Messages)
+
+		fmt.Fprintf(os.Stderr, "\n=== Batch #%d (%d messages collected in %.1fs) ===\n",
+			batchNumber, len(batch.Messages), time.Since(batch.CollectedAt).Seconds())
+
+		matches, err := processBatch(config, batch)
+		if err != nil {
+			log.Printf("Error processing batch: %v", err)
+			continue
+		}
+
+		matchCount := len(matches)
+		totalMatched += matchCount
+
+		if matchCount > 0 || verbose {
+			displayBatchResults(batch, matches, config)
+		}
+
+		fmt.Fprintf(os.Stderr, "Matches found: %d/%d\n", matchCount, len(batch.Messages))
+	}
+
+	fmt.Fprintf(os.Stderr, "\n---\nStatistics:\n")
+	fmt.Fprintf(os.Stderr, "  Total batches: %d\n", batchNumber)
+	fmt.Fprintf(os.Stderr, "  Total messages: %d\n", totalProcessed)
+	fmt.Fprintf(os.Stderr, "  Total matches: %d\n", totalMatched)
+	if totalProcessed > 0 {
+		fmt.Fprintf(os.Stderr, "  Match rate: %.1f%%\n", float64(totalMatched)/float64(totalProcessed)*100)
+	}
+}
+
+func collectBatch(conn *websocket.Conn, config Config, batchSize int, timeout time.Duration) (*MessageBatch, error) {
+	batch := &MessageBatch{
+		Messages:    make([]NostrEvent, 0, batchSize),
+		CollectedAt: time.Now(),
+	}
+
+	deadline := time.After(timeout)
+	
+	for len(batch.Messages) < batchSize {
+		msgChan := make(chan *NostrMessage, 1)
+		errChan := make(chan error, 1)
+		
+		go func() {
+			msg, err := readNostrMessage(conn)
+			if err != nil {
+				errChan <- err
+				return
+			}
+			msgChan <- msg
+		}()
+		
+		select {
+		case <-deadline:
+			debugLog(config, "processing", "Batch timeout reached with %d messages", len(batch.Messages))
+			return batch, nil
+		case err := <-errChan:
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+				return nil, err
+			}
+			debugLog(config, "relay", "Error reading message: %v", err)
+			continue
+		case msg := <-msgChan:
+			if msg.Event != nil && msg.Event.Kind == 1 {
+				batch.Messages = append(batch.Messages, *msg.Event)
+				debugLog(config, "processing", "Collected message %d/%d", len(batch.Messages), batchSize)
+			}
+		}
+	}
+
+	return batch, nil
+}
+
+func buildBatchPrompt(config Config, batch *MessageBatch) string {
+	var prompt strings.Builder
+
+	if config.Mode == "simple" {
+		prompt.WriteString(fmt.Sprintf("Analyze the following batch of %d Nostr messages for content matching: \"%s\"\n\n", 
+			len(batch.Messages), config.Query))
+		prompt.WriteString("For each message, determine if it matches the query.\n\n")
+		prompt.WriteString("Messages:\n")
+		
+		for i, msg := range batch.Messages {
+			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
+		}
+		
+		prompt.WriteString("\nRespond with JSON:\n")
+		prompt.WriteString("{\n")
+		prompt.WriteString("  \"matches\": [\n")
+		prompt.WriteString("    {\n")
+		prompt.WriteString("      \"index\": <message_index>,\n")
+		prompt.WriteString("      \"matches\": true/false,\n")
+		prompt.WriteString("      \"reasoning\": \"<brief explanation>\"\n")
+		prompt.WriteString("    }\n")
+		prompt.WriteString("  ],\n")
+		prompt.WriteString("  \"summary\": \"<optional batch-level insights>\"\n")
+		prompt.WriteString("}\n")
+	} else {
+		prompt.WriteString(fmt.Sprintf("Score the relevance (0-100) of each Nostr message to: \"%s\"\n\n", config.Query))
+		prompt.WriteString("Messages:\n")
+		
+		for i, msg := range batch.Messages {
+			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
+		}
+		
+		prompt.WriteString("\nRespond with JSON:\n")
+		prompt.WriteString("{\n")
+		prompt.WriteString("  \"scores\": [\n")
+		prompt.WriteString("    {\n")
+		prompt.WriteString("      \"index\": <message_index>,\n")
+		prompt.WriteString("      \"score\": <0-100>,\n")
+		prompt.WriteString("      \"reasoning\": \"<brief explanation>\"\n")
+		prompt.WriteString("    }\n")
+		prompt.WriteString("  ],\n")
+		prompt.WriteString("  \"summary\": \"<optional batch-level insights>\"\n")
+		prompt.WriteString("}\n")
+	}
+
+	return prompt.String()
+}
+
+func processBatch(config Config, batch *MessageBatch) ([]int, error) {
+	batch.ProcessedAt = time.Now()
+	
+	prompt := buildBatchPrompt(config, batch)
+	debugLog(config, "prompt", "Batch prompt:\n%s", prompt)
+
+	ollamaEndpoint := strings.TrimRight(config.OllamaURL, "/") + "/api/generate"
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	reqBody := OllamaRequest{
+		Model:  config.Model,
+		Prompt: prompt,
+		Format: "json",
+		Stream: false,
+	}
+
+	jsonData, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := client.Post(ollamaEndpoint, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("ollama API error %d: %s", resp.StatusCode, string(body))
+	}
+
+	var ollamaResp OllamaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
+		return nil, err
+	}
+
+	debugLog(config, "ollama", "Batch response: %s", ollamaResp.Response)
+
+	var matches []int
+	
+	if config.Mode == "simple" {
+		var batchResp SimpleBatchResponse
+		if err := json.Unmarshal([]byte(ollamaResp.Response), &batchResp); err != nil {
+			return nil, fmt.Errorf("failed to parse batch response: %v", err)
+		}
+		
+		for _, match := range batchResp.Matches {
+			if match.Matches && match.Index < len(batch.Messages) {
+				matches = append(matches, match.Index)
+			}
+		}
+		
+		if batchResp.Summary != "" {
+			fmt.Fprintf(os.Stderr, "Batch Summary: %s\n", batchResp.Summary)
+		}
+	} else {
+		var batchResp RelevanceBatchResponse
+		if err := json.Unmarshal([]byte(ollamaResp.Response), &batchResp); err != nil {
+			return nil, fmt.Errorf("failed to parse batch response: %v", err)
+		}
+		
+		for _, score := range batchResp.Scores {
+			if score.Score >= config.Threshold && score.Index < len(batch.Messages) {
+				matches = append(matches, score.Index)
+			}
+		}
+		
+		if batchResp.Summary != "" {
+			fmt.Fprintf(os.Stderr, "Batch Summary: %s\n", batchResp.Summary)
+		}
+	}
+
+	return matches, nil
+}
+
+func displayBatchResults(batch *MessageBatch, matches []int, config Config) {
+	for i, idx := range matches {
+		if idx >= len(batch.Messages) {
+			continue
+		}
+		
+		event := &batch.Messages[idx]
+		timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05 UTC")
+		npub := pubkeyToNpub(event.PubKey)
+
+		fmt.Printf("\nMatch %d:\n", i+1)
+		fmt.Printf("  NPub: %s\n", npub)
+		fmt.Printf("  Time: %s\n", timestamp)
+		
+		content := event.Content
+		if len(content) > 200 {
+			content = content[:197] + "..."
+		}
+		fmt.Printf("  Content: %s\n", content)
 	}
 }
 
