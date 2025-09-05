@@ -266,8 +266,7 @@ func filterMessages(config Config) error {
 		debugLog(config, "relay", "Reading message from relay...")
 		msg, err := readNostrMessage(conn)
 		if err != nil {
-			log.Printf("Error reading message: %v", err)
-			continue
+			return fmt.Errorf("error reading message from relay: %w", err)
 		}
 
 		debugLog(config, "relay", "Received message type: %s", msg.Type)
@@ -295,8 +294,7 @@ func filterMessages(config Config) error {
 		debugLog(config, "ollama", "Checking message with Ollama...")
 		response, err := checkWithOllama(config, messageContent)
 		if err != nil {
-			log.Printf("Error checking with Ollama: %v", err)
-			continue
+			return fmt.Errorf("error checking with Ollama: %w", err)
 		}
 
 		shouldDisplay := shouldDisplayMessage(config, response)
@@ -668,8 +666,7 @@ func runBatch(cmd *cobra.Command, args []string) {
 	for maxBatches == 0 || batchNumber < maxBatches {
 		batch, err := collectBatch(conn, config, batchSize, batchTimeout)
 		if err != nil {
-			log.Printf("Error collecting batch: %v", err)
-			continue
+			log.Fatalf("Error collecting batch: %v", err)
 		}
 
 		if len(batch.Messages) == 0 {
@@ -687,8 +684,7 @@ func runBatch(cmd *cobra.Command, args []string) {
 
 		matches, err := processBatch(config, batch)
 		if err != nil {
-			log.Printf("Error processing batch: %v", err)
-			continue
+			log.Fatalf("Error processing batch: %v", err)
 		}
 
 		matchCount := len(matches)
@@ -738,9 +734,10 @@ func collectBatch(conn *websocket.Conn, config Config, batchSize int, timeout ti
 			return batch, nil
 		case err := <-errChan:
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				return nil, err
+				return nil, fmt.Errorf("websocket connection lost: %w", err)
 			}
-			debugLog(config, "relay", "Error reading message: %v", err)
+			// Log non-critical errors but continue
+			debugLog(config, "relay", "Non-critical error reading message: %v", err)
 			continue
 		case msg := <-msgChan:
 			if msg.Event != nil && msg.Event.Kind == 1 {
