@@ -136,7 +136,7 @@ func init() {
 	rootCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
 	rootCmd.Flags().String("ollama-url", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
 	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
-	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), `Filtering mode:
+	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "relevance"), `Filtering mode:
   simple    - Binary match/no-match classification
   relevance - Score messages 0-100 with threshold filtering`)
 	rootCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
