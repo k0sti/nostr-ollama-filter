@@ -1,141 +1,236 @@
 # Nostr-Ollama Filter (NOF)
 
-A command-line utility that filters Nostr protocol messages using AI-powered natural language understanding via local Ollama LLM.
+A defensive security tool for filtering Nostr protocol messages using local AI. NOF connects to Nostr relays via WebSocket and uses Ollama LLM for privacy-focused, local content analysis.
 
 ## Features
 
-- **Two filtering modes**: Simple (binary match) and Relevance (scored 0-100)
-- **Privacy-focused**: All LLM processing happens locally via Ollama
-- **Flexible configuration**: CLI flags, environment variables, and `.env` file support
-- **Real-time filtering**: Connects to Nostr relays via WebSocket
-- **Human-readable output**: Converts public keys to npub format, includes timestamps
+- **Local AI Processing**: All filtering happens locally using Ollama - no data sent to external services
+- **Natural Language Queries**: Filter messages using plain English descriptions
+- **Two Filter Modes**: 
+  - Simple mode for binary match/no-match classification
+  - Relevance mode with scored results (0-100)
+- **Batch Processing**: Process multiple messages in a single LLM call for improved efficiency
+- **Real-time Streaming**: Connect to any Nostr relay and filter messages as they arrive
+- **Debug Support**: Comprehensive debugging options to understand filtering decisions
 
 ## Installation
 
 ### Prerequisites
 
-1. **Go 1.21+** (for building from source)
-2. **Ollama** running locally with a compatible model (e.g., phi4-mini)
+1. **Go 1.24.5+** - Required for building from source
+2. **Ollama** - Local LLM runtime
+   ```bash
+   # Install Ollama (Linux/Mac)
+   curl -fsSL https://ollama.com/install.sh | sh
+   
+   # Pull a lightweight model (recommended)
+   ollama pull qwen3:0.6b
+   ```
 
 ### Build from Source
 
 ```bash
+# Install dependencies
+go mod download
+
+# Build the binary
 go build -o nof main.go
 ```
 
-## Usage
+## Quick Start
 
 ### Basic Usage
 
+Filter Nostr messages about Bitcoin:
 ```bash
-# Simple mode (default) - binary matching
-./nof --query "bitcoin or cryptocurrency" --relay wss://relay.damus.io
-
-# Relevance mode - scored matching with threshold
-./nof --mode relevance --threshold 70 --query "programming languages" --relay wss://relay.damus.io
+./nof --query "bitcoin" --relay wss://relay.damus.io
 ```
-
-### Configuration Options
-
-| Flag | Environment Variable | Default | Description |
-|------|---------------------|---------|-------------|
-| `--query` | `NOF_QUERY` | (required) | Natural language query for filtering |
-| `--relay` | `NOF_RELAY_URL` | (required) | WebSocket URL of Nostr relay |
-| `--ollama` | `NOF_OLLAMA_URL` | http://localhost:11434 | Ollama API endpoint |
-| `--model` | `NOF_OLLAMA_MODEL` | phi4-mini | LLM model to use |
-| `--max-processed` | `NOF_MAX_PROCESSED` | 1000 | Maximum messages to process |
-| `--max-matched` | `NOF_MAX_MATCHED` | 10 | Stop after finding N matches |
-| `--mode` | `NOF_MODE` | simple | Filtering mode (simple/relevance) |
-| `--threshold` | `NOF_THRESHOLD` | 60 | Min relevance score to display |
-| `--verbose` | `NOF_VERBOSE` | false | Output all results including non-matches |
-| `--debug` | `NOF_DEBUG` | false | Enable debug logging |
-
-### Environment Configuration
-
-Create a `.env` file in the working directory:
-
-```bash
-cp env.example .env
-# Edit .env with your settings
-```
-
-Priority order: CLI flags > Environment variables > .env file
-
-## Filtering Modes
-
-### Simple Mode
-- Binary classification: match or no match
-- Responds with boolean result and optional reason
-- Best for yes/no filtering decisions
 
 ### Relevance Mode
-- Scores messages from 0-100 based on relevance
-- Only displays messages with score ≥ threshold
-- Includes topic analysis and detailed reasoning
-- Best for nuanced content discovery
 
-## Output Format
+Score messages by relevance (0-100) with a threshold:
+```bash
+./nof --mode relevance --threshold 70 --query "programming discussions"
+```
 
-### Matched Messages
-Full display with:
-- Timestamp
-- Author (npub format)
-- Event ID
-- Reason/explanation
-- Relevance score (relevance mode only)
-- Full message content
+### Batch Processing
 
-### Verbose Mode
-When `--verbose` is enabled, non-matching messages are shown in compact format:
-- Simple mode: `[HH:MM:SS] <reason> truncated_content...`
-- Relevance mode: `[HH:MM:SS] (score: XX) <topic> truncated_content...`
+Process messages in batches for better performance:
+```bash
+./nof --batch --batch-size 20 --query "security vulnerabilities"
+```
+
+## Configuration
+
+### Command Line Options
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--query` | Natural language filter query | "message is about bitcoin" |
+| `--relay` | Nostr relay WebSocket URL | wss://relay.nostr.band |
+| `--mode` | Filter mode: `simple` or `relevance` | simple |
+| `--threshold` | Minimum score for relevance mode (0-100) | 60 |
+| `--max-processed` | Maximum messages to process | 1000 |
+| `--max-matched` | Maximum matches to display | 10 |
+| `--batch` | Enable batch processing mode | false |
+| `--batch-size` | Messages per batch | 20 |
+| `--model` | Ollama model to use | qwen3:0.6b |
+| `--ollama-url` | Ollama API endpoint | http://localhost:11434 |
+| `--cutoff` | Max characters per message (0=unlimited) | 200 |
+| `--debug` | Debug categories (see below) | "" |
+
+### Environment Variables
+
+All command-line options can be set via environment variables with the `NOF_` prefix:
+
+```bash
+export NOF_QUERY="technical discussions about cryptography"
+export NOF_MODE=relevance
+export NOF_THRESHOLD=80
+export NOF_RELAY_URL=wss://relay.damus.io
+./nof
+```
+
+### Configuration File
+
+Create a `.env` file in the working directory:
+```env
+NOF_QUERY=bitcoin or cryptocurrency
+NOF_MODE=relevance
+NOF_THRESHOLD=75
+NOF_OLLAMA_MODEL=llama3.2:3b
+NOF_DEBUG=processing
+```
+
+Priority: CLI flags > Environment variables > .env file
+
+## Debug Options
+
+Enable detailed debugging with the `--debug` flag:
+
+- `all` - Enable all debug output
+- `prompt` - Show LLM prompts sent to Ollama
+- `ollama` - Display Ollama API requests/responses
+- `relay` - Show WebSocket relay operations
+- `processing` - Display message processing statistics
+- `nomatch` - Show non-matching messages with scores
+
+Example:
+```bash
+./nof --debug prompt,ollama --query "nostr protocol"
+```
 
 ## Examples
 
-### Find technical discussions
+### Monitor Security Discussions
 ```bash
-./nof --query "rust programming or systems development" \
-      --relay wss://relay.damus.io \
-      --max-processed 100
-```
-
-### High-relevance financial news
-```bash
-./nof --mode relevance \
-      --threshold 80 \
-      --query "market analysis or trading strategies" \
+./nof --query "security vulnerability or exploit or CVE" \
+      --mode relevance \
+      --threshold 70 \
       --relay wss://relay.nostr.band
 ```
 
-### Debug mode for troubleshooting
+### Filter Technical Content
 ```bash
-./nof --query "nostr protocol" \
-      --relay wss://relay.damus.io \
-      --debug \
-      --max-processed 10
+./nof --query "programming languages, code examples, or technical tutorials" \
+      --mode relevance \
+      --threshold 60 \
+      --batch --batch-size 30
 ```
 
-### Verbose output to see all processed messages
+### Debug Message Processing
 ```bash
 ./nof --query "artificial intelligence" \
-      --relay wss://relay.damus.io \
-      --verbose \
-      --max-processed 50
+      --debug all \
+      --max-processed 5 \
+      --cutoff 500
 ```
+
+### Using Different Models
+```bash
+# For better accuracy (requires more resources)
+./nof --model llama3.2:3b --query "philosophical discussions"
+
+# For faster processing
+./nof --model qwen3:0.6b --query "bitcoin price"
+```
+
+## Output Format
+
+Matched messages are displayed with structured headers:
+
+```
+#0042/#003 [85] 14:23:17 npub1qqs2wu4n0 event:a3f4d8e2
+  REASON: Message discusses Bitcoin mining and energy consumption
+  Bitcoin mining's environmental impact is often misunderstood...
+```
+
+Format: `#processed/#matched [score] timestamp npub event:id`
+- `processed`: Total messages processed
+- `matched`: Total matches found
+- `score`: Relevance score (0-100, relevance mode only)
+- `timestamp`: Message creation time
+- `npub`: Author's public key (Nostr format)
+- `event:id`: Unique event identifier
+
+## Performance Tips
+
+1. **Use Batch Mode**: For high-volume filtering, batch mode significantly reduces LLM calls
+   ```bash
+   ./nof --batch --batch-size 50 --query "your query"
+   ```
+
+2. **Choose Appropriate Models**: 
+   - `qwen3:0.6b` - Fast, lightweight, good for simple queries
+   - `llama3.2:3b` - More accurate, better for complex queries
+   - `mixtral:8x7b` - Highest accuracy, requires significant resources
+
+3. **Set Message Cutoff**: Limit message length to improve processing speed
+   ```bash
+   ./nof --cutoff 300 --query "your query"
+   ```
+
+4. **Optimize Thresholds**: In relevance mode, adjust threshold based on your needs
+   - Lower (40-60): More matches, some false positives
+   - Medium (60-80): Balanced precision/recall
+   - High (80-100): Fewer matches, high precision
+
+## Security & Privacy
+
+- **100% Local Processing**: All AI inference happens on your machine via Ollama
+- **No Data Collection**: NOF doesn't store or transmit message content
+- **Defensive Tool**: Designed for content filtering and analysis only
+- **Open Source**: Fully auditable codebase
 
 ## Troubleshooting
 
-### Ollama not responding
-- Ensure Ollama is running: `ollama serve`
-- Check model is available: `ollama list`
-- Verify endpoint: `curl http://localhost:11434/api/tags`
+### Ollama Connection Issues
+```bash
+# Check if Ollama is running
+curl http://localhost:11434/api/generate -d '{"model":"qwen3:0.6b","prompt":"test"}'
 
-### No matches found
-- Try broader queries
-- Lower the threshold in relevance mode
-- Increase --max-processed limit
-- Enable debug mode to see what's being evaluated
+# Start Ollama if needed
+ollama serve
+```
+
+### WebSocket Connection Failed
+- Verify the relay URL is correct and accessible
+- Some relays require authentication or have rate limits
+- Try a different relay: `wss://relay.damus.io`, `wss://relay.nostr.band`
+
+### Slow Processing
+- Use batch mode: `--batch --batch-size 20`
+- Switch to a smaller model: `--model qwen3:0.6b`
+- Reduce message cutoff: `--cutoff 200`
+
+## Contributing
+
+Contributions are welcome! This is a defensive security tool for content filtering and analysis.
 
 ## License
 
-MIT
+[Specify your license here]
+
+## Disclaimer
+
+This tool is for defensive security purposes only. It's designed to help users filter and analyze public Nostr content for research, moderation, and content discovery. Users are responsible for complying with applicable laws and relay policies.
