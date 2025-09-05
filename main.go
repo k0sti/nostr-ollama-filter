@@ -34,20 +34,20 @@ type Config struct {
 }
 
 type NostrEvent struct {
-	ID      string   `json:"id"`
-	Kind    int      `json:"kind"`
-	Content string   `json:"content"`
-	Tags    [][]string `json:"tags"`
-	PubKey  string   `json:"pubkey"`
-	CreatedAt int64  `json:"created_at"`
-	Sig     string   `json:"sig"`
+	ID        string     `json:"id"`
+	Kind      int        `json:"kind"`
+	Content   string     `json:"content"`
+	Tags      [][]string `json:"tags"`
+	PubKey    string     `json:"pubkey"`
+	CreatedAt int64      `json:"created_at"`
+	Sig       string     `json:"sig"`
 }
 
 type NostrMessage struct {
-	Type        string      `json:"-"`
-	SubscriptionID string   `json:"-"`
-	Event       *NostrEvent `json:"-"`
-	Raw         []interface{} `json:"-"`
+	Type           string        `json:"-"`
+	SubscriptionID string        `json:"-"`
+	Event          *NostrEvent   `json:"-"`
+	Raw            []interface{} `json:"-"`
 }
 
 type OllamaRequest struct {
@@ -74,27 +74,45 @@ type RelevanceResponse struct {
 }
 
 var rootCmd = &cobra.Command{
-	Use:   "nostr-ollama-filter",
+	Use:   "nof",
 	Short: "Filter Nostr messages using Ollama LLM",
+}
+
+var queryCmd = &cobra.Command{
+	Use:   "query [OPTIONS]",
+	Short: "Filter Nostr messages in real-time",
 	Run:   runFilter,
+}
+
+var promptCmd = &cobra.Command{
+	Use:   "prompt [OPTIONS]",
+	Short: "Display the LLM prompt without executing",
+	Run:   runPrompt,
 }
 
 func init() {
 	godotenv.Load()
 
-	rootCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", ""), "Natural-language query for filtering (required)")
-	rootCmd.Flags().Int("max-processed", getEnvOrDefaultInt("NOF_MAX_PROCESSED", 1000), "Maximum number of processed messages")
-	rootCmd.Flags().Int("max-matched", getEnvOrDefaultInt("NOF_MAX_MATCHED", 10), "Maximum number of matched messages")
-	rootCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", ""), "Nostr relay URL (required)")
-	rootCmd.Flags().String("ollama", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
-	rootCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "phi4-mini"), "LLM model to use")
-	rootCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
-	rootCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
-	rootCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
-	rootCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Output results even when there is no match")
+	// Add subcommands
+	rootCmd.AddCommand(queryCmd)
+	rootCmd.AddCommand(promptCmd)
 
-	rootCmd.MarkFlagRequired("query")
-	rootCmd.MarkFlagRequired("relay")
+	// Flags for query command
+	queryCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
+	queryCmd.Flags().Int("max-processed", getEnvOrDefaultInt("NOF_MAX_PROCESSED", 1000), "Maximum number of processed messages")
+	queryCmd.Flags().Int("max-matched", getEnvOrDefaultInt("NOF_MAX_MATCHED", 10), "Maximum number of matched messages")
+	queryCmd.Flags().String("relay", getEnvOrDefault("NOF_RELAY_URL", "wss://relay.nostr.band"), "Nostr relay URL")
+	queryCmd.Flags().String("ollama", getEnvOrDefault("NOF_OLLAMA_URL", "http://localhost:11434"), "Ollama API endpoint")
+	queryCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
+	queryCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
+	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
+	queryCmd.Flags().Bool("debug", getEnvOrDefault("NOF_DEBUG", "") == "true", "Enable debug logging")
+	queryCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Output results even when there is no match")
+
+	// Flags for prompt command
+	promptCmd.Flags().String("query", getEnvOrDefault("NOF_QUERY", "message is about bitcoin"), "Natural-language query for filtering")
+	promptCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
+	promptCmd.Flags().String("content", "", "Sample message content to use in prompt (optional)")
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
@@ -118,11 +136,11 @@ func runFilter(cmd *cobra.Command, args []string) {
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	mode, _ := cmd.Flags().GetString("mode")
 	threshold, _ := cmd.Flags().GetInt("threshold")
-	
+
 	if mode != "simple" && mode != "relevance" {
 		log.Fatal("Invalid mode. Must be 'simple' or 'relevance'")
 	}
-	
+
 	config := Config{
 		Query:        cmd.Flag("query").Value.String(),
 		MaxProcessed: getIntFlag(cmd, "max-processed"),
@@ -202,7 +220,7 @@ func filterMessages(config Config) error {
 
 		shouldDisplay := shouldDisplayMessage(config, response)
 		debugLog(config, "Ollama result: display=%v", shouldDisplay)
-		
+
 		if shouldDisplay {
 			printMatchedMessage(msg.Event, response)
 			matched++
@@ -278,35 +296,25 @@ func readNostrMessage(conn *websocket.Conn) (*NostrMessage, error) {
 }
 
 func buildSimplePrompt(query, content string) string {
-	return fmt.Sprintf(`You are a content filter. Determine if this message is relevant to the query.
+	return fmt.Sprintf(`Task: Determine if a message passes a filter.
 
-A message is RELEVANT if it:
-- Discusses topics directly related to the query
-- Contains information someone searching for the query would find useful
-- Has meaningful connection to the query intent
+Filter: %s
+Input message: %s
 
-Query: %s
-Message: %s
-
-Respond: {"match": true/false}`, query, content)
+Return only this JSON: {"match": true/false}`, query, content)
 }
 
 func buildRelevancePrompt(query, content string) string {
-	return fmt.Sprintf(`You are a content relevance scorer. Rate how well this message relates to the query.
+	return fmt.Sprintf(`Task: Determine if a message passes a filter.
 
-Query: %s
-Message: %s
+Filter: %s
+Input message: %s
 
-Evaluate based on:
-1. Topic relevance (primary focus)
-2. Keyword presence (secondary)
-3. Overall semantic connection
-
-Respond with JSON:
+Return only this JSON:
 {
-  "relevance_score": 0-100,
-  "match": true/false (true if score >= 60),
-  "primary_topic": "brief topic description"
+  "relevance_score": [number 0-100],
+  "match": [true or false],
+  "reason": "[one sentence]"
 }`, query, content)
 }
 
@@ -342,7 +350,7 @@ func checkWithOllama(config Config, content string) (interface{}, error) {
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("Ollama API error %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("ollama API error %d: %s", resp.StatusCode, string(body))
 	}
 
 	var ollamaResp OllamaResponse
@@ -384,18 +392,18 @@ func pubkeyToNpub(pubkey string) string {
 	if len(pubkey) != 64 {
 		return pubkey
 	}
-	
+
 	data, err := hex.DecodeString(pubkey)
 	if err != nil {
 		return pubkey
 	}
-	
+
 	hash := sha256.Sum256(append([]byte{0x01}, data...))
 	checksum := hash[:4]
-	
+
 	fullData := append([]byte{0x01}, data...)
 	fullData = append(fullData, checksum...)
-	
+
 	return bech32Encode("npub", fullData)
 }
 
@@ -406,12 +414,12 @@ func bech32Encode(hrp string, data []byte) string {
 func printMatchedMessage(event *NostrEvent, response interface{}) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
 	npub := pubkeyToNpub(event.PubKey)
-	
+
 	fmt.Printf("\n--- Match Found ---\n")
 	fmt.Printf("Time: %s\n", timestamp)
 	fmt.Printf("Author: %s\n", npub)
 	fmt.Printf("Event ID: %s\n", event.ID)
-	
+
 	switch r := response.(type) {
 	case SimpleMatchResponse:
 		if r.Reason != "" {
@@ -426,14 +434,35 @@ func printMatchedMessage(event *NostrEvent, response interface{}) {
 			fmt.Printf("Reason: %s\n", r.Reason)
 		}
 	}
-	
+
 	fmt.Printf("Content:\n%s\n", event.Content)
 	fmt.Printf("--- End ---\n\n")
 }
 
+func runPrompt(cmd *cobra.Command, args []string) {
+	query, _ := cmd.Flags().GetString("query")
+	mode, _ := cmd.Flags().GetString("mode")
+	content, _ := cmd.Flags().GetString("content")
+
+	if content == "" {
+		content = "This is a sample message content for demonstration purposes."
+	}
+
+	var prompt string
+	if mode == "simple" {
+		prompt = buildSimplePrompt(query, content)
+	} else {
+		prompt = buildRelevancePrompt(query, content)
+	}
+
+	fmt.Println("=== LLM Prompt ===")
+	fmt.Println(prompt)
+	fmt.Println("=== End of Prompt ===")
+}
+
 func printNonMatchMessage(event *NostrEvent, response interface{}) {
 	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
-	
+
 	// Truncate content for single-line display
 	content := event.Content
 	if len(content) > 60 {
@@ -441,7 +470,7 @@ func printNonMatchMessage(event *NostrEvent, response interface{}) {
 	}
 	// Replace newlines with spaces
 	content = strings.ReplaceAll(content, "\n", " ")
-	
+
 	switch r := response.(type) {
 	case SimpleMatchResponse:
 		reason := "no match"
@@ -453,7 +482,7 @@ func printNonMatchMessage(event *NostrEvent, response interface{}) {
 		}
 		fmt.Printf("[%s] <%s> %s\n", timestamp, reason, content)
 	case RelevanceResponse:
-		fmt.Printf("[%s] (score: %d) <%s> %s\n", 
+		fmt.Printf("[%s] (score: %d) <%s> %s\n",
 			timestamp, r.RelevanceScore, r.PrimaryTopic, content)
 	}
 }
