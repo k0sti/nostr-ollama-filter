@@ -369,21 +369,26 @@ func readNostrMessage(conn *websocket.Conn) (*NostrMessage, error) {
 }
 
 func buildSimplePrompt(query, content string) string {
-	return fmt.Sprintf(`Task: Determine if a message passes a filter.
+	return fmt.Sprintf(`Respond ONLY with valid JSON. Do not include any text before or after the JSON.
+
+Task: Determine if a message passes a filter.
 
 Filter: %s
 Input message: %s
 
-Return only this JSON: {"match": true/false}`, query, content)
+Required JSON structure:
+{"match": true} or {"match": false}`, query, content)
 }
 
 func buildRelevancePrompt(query, content string) string {
-	return fmt.Sprintf(`Task: Determine if a message passes a filter.
+	return fmt.Sprintf(`Respond ONLY with valid JSON. Do not include any text before or after the JSON.
+
+Task: Determine if a message passes a filter.
 
 Filter: %s
 Input message: %s
 
-Return only this JSON:
+Required JSON structure:
 {
   "relevance_score": [number 0-100],
   "match": [true or false],
@@ -678,6 +683,8 @@ func collectBatch(conn *websocket.Conn, config Config, batchSize int, timeout ti
 func buildBatchPrompt(config Config, batch *MessageBatch) string {
 	var prompt strings.Builder
 
+	prompt.WriteString("Respond ONLY with valid JSON. Do not include any text before or after the JSON.\n\n")
+	
 	if config.Mode == "simple" {
 		prompt.WriteString(fmt.Sprintf("Analyze the following batch of %d Nostr messages for content matching: \"%s\"\n\n", 
 			len(batch.Messages), config.Query))
@@ -688,7 +695,7 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
 		}
 		
-		prompt.WriteString("\nRespond with JSON:\n")
+		prompt.WriteString("\nRequired JSON structure:\n")
 		prompt.WriteString("{\n")
 		prompt.WriteString("  \"matches\": [\n")
 		prompt.WriteString("    {\n")
@@ -707,7 +714,7 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
 		}
 		
-		prompt.WriteString("\nRespond with JSON:\n")
+		prompt.WriteString("\nRequired JSON structure:\n")
 		prompt.WriteString("{\n")
 		prompt.WriteString("  \"scores\": [\n")
 		prompt.WriteString("    {\n")
