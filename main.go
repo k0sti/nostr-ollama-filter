@@ -303,8 +303,17 @@ func filterMessages(config Config) error {
 		debugLog(config, "ollama", "Result: display=%v", shouldDisplay)
 
 		if shouldDisplay {
-			printMatchedMessage(msg.Event, response, config)
 			matched++
+			var score int = -1
+			var reason string
+			switch r := response.(type) {
+			case SimpleMatchResponse:
+				reason = r.Reason
+			case RelevanceResponse:
+				score = r.RelevanceScore
+				reason = r.Reason
+			}
+			printMessage(msg.Event, processed, matched, score, reason)
 			debugLog(config, "processing", "Match found! Total matches: %d", matched)
 		} else if config.Debug["nomatch"] {
 			printNonMatchMessage(msg.Event, response, config)
@@ -497,36 +506,68 @@ func bech32Encode(hrp string, data []byte) string {
 	return hrp + "1" + hex.EncodeToString(data)
 }
 
-func printMatchedMessage(event *NostrEvent, response interface{}, config Config) {
-	timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05")
+func printMessage(event *NostrEvent, processedNum int, matchedNum int, score int, reason string) {
+	// Format timestamp
+	timestamp := time.Unix(event.CreatedAt, 0).Format("15:04:05")
+	
+	// Format npub (12 chars)
 	npub := pubkeyToNpub(event.PubKey)
+	if len(npub) > 12 {
+		npub = npub[:12]
+	}
+	
+	// Format event ID (8 chars)
+	eventID := event.ID
+	if len(eventID) > 8 {
+		eventID = eventID[:8]
+	}
+	
+	// Build header line with fixed-size fields
+	// Format: #processed/#matched [score] timestamp npub eventID
+	var header string
+	if score >= 0 {
+		// Relevance mode with score
+		header = fmt.Sprintf("#%04d/#%03d [%3d] %s %-12s event:%s",
+			processedNum, matchedNum, score, timestamp, npub, eventID)
+	} else {
+		// Simple mode without score
+		header = fmt.Sprintf("#%04d/#%03d      %s %-12s event:%s",
+			processedNum, matchedNum, timestamp, npub, eventID)
+	}
+	
+	fmt.Println(header)
+	
+	// Print reason if available
+	if reason != "" {
+		fmt.Printf("  REASON: %s\n", reason)
+	}
+	
+	// Print content (indented)
+	content := event.Content
+	// Replace newlines with spaces for cleaner output
+	content = strings.ReplaceAll(content, "\n", " ")
+	if len(content) > 200 {
+		content = content[:197] + "..."
+	}
+	fmt.Printf("  %s\n", content)
+	fmt.Println()
+}
 
-	fmt.Printf("\n--- Match Found ---\n")
-	fmt.Printf("Time: %s\n", timestamp)
-	fmt.Printf("Author: %s\n", npub)
-	fmt.Printf("Event ID: %s\n", event.ID)
+func printMatchedMessage(event *NostrEvent, response interface{}, config Config) {
+	var score int = -1
+	var reason string
 
 	switch r := response.(type) {
 	case SimpleMatchResponse:
-		if r.Reason != "" {
-			fmt.Printf("Reason: %s\n", r.Reason)
-		}
+		reason = r.Reason
 	case RelevanceResponse:
-		fmt.Printf("Relevance Score: %d\n", r.RelevanceScore)
-		if r.PrimaryTopic != "" {
-			fmt.Printf("Primary Topic: %s\n", r.PrimaryTopic)
-		}
-		if r.Reason != "" {
-			fmt.Printf("Reason: %s\n", r.Reason)
-		}
+		score = r.RelevanceScore
+		reason = r.Reason
 	}
 
-	content := event.Content
-	if config.Cutoff > 0 && len(content) > config.Cutoff {
-		content = content[:config.Cutoff] + "... [truncated]"
-	}
-	fmt.Printf("Content:\n%s\n", content)
-	fmt.Printf("--- End ---\n\n")
+	// Note: processedNum and matchedNum would need to be passed in for full functionality
+	// For now, using placeholder values
+	printMessage(event, 0, 0, score, reason)
 }
 
 func runPrompt(cmd *cobra.Command, args []string) {
@@ -638,6 +679,7 @@ func runBatch(cmd *cobra.Command, args []string) {
 
 		batchNumber++
 		batch.BatchNumber = batchNumber
+		batchProcessedBase := totalProcessed
 		totalProcessed += len(batch.Messages)
 
 		fmt.Fprintf(os.Stderr, "\n=== Batch #%d (%d messages collected in %.1fs) ===\n",
@@ -650,11 +692,12 @@ func runBatch(cmd *cobra.Command, args []string) {
 		}
 
 		matchCount := len(matches)
-		totalMatched += matchCount
-
+		
 		if matchCount > 0 || verbose {
-			displayBatchResults(batch, matches, config)
+			displayBatchResults(batch, matches, batchProcessedBase, totalMatched)
 		}
+		
+		totalMatched += matchCount
 
 		fmt.Fprintf(os.Stderr, "Matches found: %d/%d\n", matchCount, len(batch.Messages))
 	}
@@ -758,7 +801,13 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 	return prompt.String()
 }
 
-func processBatch(config Config, batch *MessageBatch) ([]int, error) {
+type BatchMatchInfo struct {
+	Index     int
+	Score     int
+	Reasoning string
+}
+
+func processBatch(config Config, batch *MessageBatch) ([]BatchMatchInfo, error) {
 	batch.ProcessedAt = time.Now()
 	
 	prompt := buildBatchPrompt(config, batch)
@@ -797,7 +846,7 @@ func processBatch(config Config, batch *MessageBatch) ([]int, error) {
 
 	debugLog(config, "ollama", "Batch response: %s", ollamaResp.Response)
 
-	var matches []int
+	var matches []BatchMatchInfo
 	
 	if config.Mode == "simple" {
 		var batchResp SimpleBatchResponse
@@ -807,7 +856,11 @@ func processBatch(config Config, batch *MessageBatch) ([]int, error) {
 		
 		for _, match := range batchResp.Matches {
 			if match.Matches && match.Index < len(batch.Messages) {
-				matches = append(matches, match.Index)
+				matches = append(matches, BatchMatchInfo{
+					Index:     match.Index,
+					Score:     -1,
+					Reasoning: match.Reasoning,
+				})
 			}
 		}
 		
@@ -822,7 +875,11 @@ func processBatch(config Config, batch *MessageBatch) ([]int, error) {
 		
 		for _, score := range batchResp.Scores {
 			if score.Score >= config.Threshold && score.Index < len(batch.Messages) {
-				matches = append(matches, score.Index)
+				matches = append(matches, BatchMatchInfo{
+					Index:     score.Index,
+					Score:     score.Score,
+					Reasoning: score.Reasoning,
+				})
 			}
 		}
 		
@@ -834,25 +891,17 @@ func processBatch(config Config, batch *MessageBatch) ([]int, error) {
 	return matches, nil
 }
 
-func displayBatchResults(batch *MessageBatch, matches []int, config Config) {
-	for i, idx := range matches {
-		if idx >= len(batch.Messages) {
+func displayBatchResults(batch *MessageBatch, matches []BatchMatchInfo, batchProcessedBase int, totalMatchedBase int) {
+	for i, match := range matches {
+		if match.Index >= len(batch.Messages) {
 			continue
 		}
 		
-		event := &batch.Messages[idx]
-		timestamp := time.Unix(event.CreatedAt, 0).Format("2006-01-02 15:04:05 UTC")
-		npub := pubkeyToNpub(event.PubKey)
-
-		fmt.Printf("\nMatch %d:\n", i+1)
-		fmt.Printf("  NPub: %s\n", npub)
-		fmt.Printf("  Time: %s\n", timestamp)
+		event := &batch.Messages[match.Index]
+		processedNum := batchProcessedBase + match.Index + 1
+		matchedNum := totalMatchedBase + i + 1
 		
-		content := event.Content
-		if len(content) > 200 {
-			content = content[:197] + "..."
-		}
-		fmt.Printf("  Content: %s\n", content)
+		printMessage(event, processedNum, matchedNum, match.Score, match.Reasoning)
 	}
 }
 
