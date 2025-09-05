@@ -30,7 +30,6 @@ type Config struct {
 	Mode         string
 	Threshold    int
 	Debug        map[string]bool
-	Verbose      bool
 	Cutoff       int
 }
 
@@ -107,8 +106,7 @@ func init() {
 	queryCmd.Flags().String("model", getEnvOrDefault("NOF_OLLAMA_MODEL", "qwen3:0.6b"), "LLM model to use")
 	queryCmd.Flags().String("mode", getEnvOrDefault("NOF_MODE", "simple"), "Filtering mode (simple/relevance)")
 	queryCmd.Flags().Int("threshold", getEnvOrDefaultInt("NOF_THRESHOLD", 60), "Minimum relevance score to display (relevance mode only)")
-	queryCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing)")
-	queryCmd.Flags().Bool("verbose", getEnvOrDefault("NOF_VERBOSE", "") == "true", "Output results even when there is no match")
+	queryCmd.Flags().String("debug", getEnvOrDefault("NOF_DEBUG", ""), "Enable debug categories (comma-separated: all,prompt,ollama,relay,processing,nomatch)")
 	queryCmd.Flags().Int("cutoff", getEnvOrDefaultInt("NOF_CUTOFF", 200), "Maximum characters for message content (0 = no cutoff)")
 
 	// Flags for prompt command
@@ -136,7 +134,6 @@ func getEnvOrDefaultInt(key string, defaultValue int) int {
 func runFilter(cmd *cobra.Command, args []string) {
 	debugStr, _ := cmd.Flags().GetString("debug")
 	debugCategories := parseDebugCategories(debugStr)
-	verbose, _ := cmd.Flags().GetBool("verbose")
 	mode, _ := cmd.Flags().GetString("mode")
 	threshold, _ := cmd.Flags().GetInt("threshold")
 
@@ -154,7 +151,6 @@ func runFilter(cmd *cobra.Command, args []string) {
 		Mode:         mode,
 		Threshold:    threshold,
 		Debug:        debugCategories,
-		Verbose:      verbose,
 		Cutoff:       getIntFlag(cmd, "cutoff"),
 	}
 
@@ -182,6 +178,7 @@ func parseDebugCategories(debugStr string) map[string]bool {
 			categories["ollama"] = true
 			categories["relay"] = true
 			categories["processing"] = true
+			categories["nomatch"] = true
 		} else if part != "" {
 			categories[part] = true
 		}
@@ -258,7 +255,7 @@ func filterMessages(config Config) error {
 			printMatchedMessage(msg.Event, response, config)
 			matched++
 			debugLog(config, "processing", "Match found! Total matches: %d", matched)
-		} else if config.Verbose {
+		} else if config.Debug["nomatch"] {
 			printNonMatchMessage(msg.Event, response, config)
 		}
 	}
