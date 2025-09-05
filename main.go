@@ -399,10 +399,12 @@ func buildSimplePrompt(query, content string) string {
 Task: Determine if a message passes a filter.
 
 Filter: %s
-Input message: %s
 
 Required JSON structure:
-{"match": true} or {"match": false}`, query, content)
+{"match": true} or {"match": false}
+
+Input message to analyze:
+%s`, query, content)
 }
 
 func buildRelevancePrompt(query, content string) string {
@@ -411,14 +413,16 @@ func buildRelevancePrompt(query, content string) string {
 Task: Determine if a message passes a filter.
 
 Filter: %s
-Input message: %s
 
 Required JSON structure:
 {
   "relevance_score": [number 0-100],
   "match": [true or false],
   "reason": "[one sentence]"
-}`, query, content)
+}
+
+Input message to analyze:
+%s`, query, content)
 }
 
 func checkWithOllama(config Config, content string) (interface{}, error) {
@@ -711,16 +715,11 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 	prompt.WriteString("Respond ONLY with valid JSON. Do not include any text before or after the JSON.\n\n")
 	
 	if config.Mode == "simple" {
-		prompt.WriteString(fmt.Sprintf("Analyze the following batch of %d Nostr messages for content matching: \"%s\"\n\n", 
-			len(batch.Messages), config.Query))
+		prompt.WriteString(fmt.Sprintf("Task: Analyze %d Nostr messages for content matching.\n", len(batch.Messages)))
+		prompt.WriteString(fmt.Sprintf("Filter: \"%s\"\n\n", config.Query))
 		prompt.WriteString("For each message, determine if it matches the query.\n\n")
-		prompt.WriteString("Messages:\n")
 		
-		for i, msg := range batch.Messages {
-			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
-		}
-		
-		prompt.WriteString("\nRequired JSON structure:\n")
+		prompt.WriteString("Required JSON structure:\n")
 		prompt.WriteString("{\n")
 		prompt.WriteString("  \"matches\": [\n")
 		prompt.WriteString("    {\n")
@@ -730,16 +729,17 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 		prompt.WriteString("    }\n")
 		prompt.WriteString("  ],\n")
 		prompt.WriteString("  \"summary\": \"<optional batch-level insights>\"\n")
-		prompt.WriteString("}\n")
-	} else {
-		prompt.WriteString(fmt.Sprintf("Score the relevance (0-100) of each Nostr message to: \"%s\"\n\n", config.Query))
-		prompt.WriteString("Messages:\n")
+		prompt.WriteString("}\n\n")
 		
+		prompt.WriteString("Messages to analyze:\n")
 		for i, msg := range batch.Messages {
 			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
 		}
+	} else {
+		prompt.WriteString(fmt.Sprintf("Task: Score the relevance (0-100) of %d Nostr messages.\n", len(batch.Messages)))
+		prompt.WriteString(fmt.Sprintf("Filter: \"%s\"\n\n", config.Query))
 		
-		prompt.WriteString("\nRequired JSON structure:\n")
+		prompt.WriteString("Required JSON structure:\n")
 		prompt.WriteString("{\n")
 		prompt.WriteString("  \"scores\": [\n")
 		prompt.WriteString("    {\n")
@@ -749,7 +749,12 @@ func buildBatchPrompt(config Config, batch *MessageBatch) string {
 		prompt.WriteString("    }\n")
 		prompt.WriteString("  ],\n")
 		prompt.WriteString("  \"summary\": \"<optional batch-level insights>\"\n")
-		prompt.WriteString("}\n")
+		prompt.WriteString("}\n\n")
+		
+		prompt.WriteString("Messages to analyze:\n")
+		for i, msg := range batch.Messages {
+			prompt.WriteString(fmt.Sprintf("---\nMessage %d:\n%s\n---\n", i, msg.Content))
+		}
 	}
 
 	return prompt.String()
