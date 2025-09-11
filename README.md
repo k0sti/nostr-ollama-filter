@@ -1,6 +1,6 @@
 # Nostr-Ollama Filter (NOF)
 
-A defensive security tool for filtering Nostr protocol messages using local AI. NOF connects to Nostr relays via WebSocket and uses Ollama LLM for privacy-focused, local content analysis.
+A command line utility for experimenting Nostr message filtering through Ollama API.
 
 ## Features
 
@@ -173,35 +173,6 @@ Format: `#processed/#matched [score] timestamp npub event:id`
 - `npub`: Author's public key (Nostr format)
 - `event:id`: Unique event identifier
 
-## Performance Tips
-
-1. **Use Batch Mode**: For high-volume filtering, batch mode significantly reduces LLM calls
-   ```bash
-   ./nof --batch --batch-size 50 --query "your query"
-   ```
-
-2. **Choose Appropriate Models**: 
-   - `qwen3:0.6b` - Fast, lightweight, good for simple queries
-   - `llama3.2:3b` - More accurate, better for complex queries
-   - `mixtral:8x7b` - Highest accuracy, requires significant resources
-
-3. **Set Message Cutoff**: Limit message length to improve processing speed
-   ```bash
-   ./nof --cutoff 300 --query "your query"
-   ```
-
-4. **Optimize Thresholds**: In relevance mode, adjust threshold based on your needs
-   - Lower (40-60): More matches, some false positives
-   - Medium (60-80): Balanced precision/recall
-   - High (80-100): Fewer matches, high precision
-
-## Security & Privacy
-
-- **100% Local Processing**: All AI inference happens on your machine via Ollama
-- **No Data Collection**: NOF doesn't store or transmit message content
-- **Defensive Tool**: Designed for content filtering and analysis only
-- **Open Source**: Fully auditable codebase
-
 ## Troubleshooting
 
 ### Ollama Connection Issues
@@ -213,24 +184,6 @@ curl http://localhost:11434/api/generate -d '{"model":"qwen3:0.6b","prompt":"tes
 ollama serve
 ```
 
-### WebSocket Connection Failed
-- Verify the relay URL is correct and accessible
-- Some relays require authentication or have rate limits
-- Try a different relay: `wss://relay.damus.io`, `wss://relay.nostr.band`
-
-### Slow Processing
-- Use batch mode: `--batch --batch-size 20`
-- Switch to a smaller model: `--model qwen3:0.6b`
-- Reduce message cutoff: `--cutoff 200`
-
-## Contributing
-
-Contributions are welcome! This is a defensive security tool for content filtering and analysis.
-
 ## License
 
-[Specify your license here]
-
-## Disclaimer
-
-This tool is for defensive security purposes only. It's designed to help users filter and analyze public Nostr content for research, moderation, and content discovery. Users are responsible for complying with applicable laws and relay policies.
+MIT
